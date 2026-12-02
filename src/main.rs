@@ -492,7 +492,21 @@ fn request_images(start: i32, count: i32) {
             set_row_image(i, img);
         }
     }
+    // look ahead: the next few rows below, so they're ready when scrolled to
+    let ahead: Vec<String> = with(|s| {
+        let from = (start.max(0) + count.max(0)) as usize;
+        let to = (from + (count.max(1) as usize) * PREFETCH_ROWS).min(s.row_urls.len());
+        s.row_urls.get(from..to).map(|u| u.to_vec()).unwrap_or_default()
+    });
+    for url in ahead {
+        images::prefetch(&url);
+    }
 }
+
+/// Rows of posters loaded ahead of the visible ones while scrolling.
+const PREFETCH_ROWS: usize = 3;
+/// Posters warmed up for the first screen of Movies / Series once the catalogue is in.
+const WARM_POSTERS: usize = 80;
 
 /// Watched fraction (0..1) to draw under a card, 0 when never started.
 fn item_progress(lib: &Library, it: &Item, series_id: &str) -> f32 {
@@ -1209,6 +1223,10 @@ fn refresh_home(ui: &AppWindow) {
 }
 
 fn render_catalog(ui: &AppWindow, cat: &home::Catalog) {
+    // first screen of Movies / Series ("All", default order): ready before the tab is opened
+    for it in cat.movies.iter().take(WARM_POSTERS).chain(cat.series.iter().take(WARM_POSTERS)) {
+        images::prefetch(&it.image);
+    }
     let lists = [
         (2, home::top(&cat.movies, 10)),
         (3, home::recent(&cat.movies, 24)),

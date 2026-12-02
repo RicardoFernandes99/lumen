@@ -145,6 +145,16 @@ fn finish(url: String, buf: Option<SharedPixelBuffer<Rgba8Pixel>>) {
 
 /// Cached image, or None (and queue a download if not tried yet). UI thread only.
 pub fn get(url: &str) -> Option<Image> {
+    request(url, false)
+}
+
+/// Load an image ahead of time (posters just below the screen, the first screen of a tab).
+/// Low priority: queued behind everything already asked for, and skipped when the queue is full.
+pub fn prefetch(url: &str) {
+    request(url, true);
+}
+
+fn request(url: &str, low: bool) -> Option<Image> {
     let raw = url.strip_prefix(BIG).unwrap_or(url);
     if !(raw.starts_with("http://") || raw.starts_with("https://")) {
         return None;
@@ -154,6 +164,7 @@ pub fn get(url: &str) -> Option<Image> {
         match c.get(url) {
             Some(Slot::Ready(i)) => Err(Some(i.clone())),
             Some(_) => Err(None),
+            None if low && QUEUE.get().map(|q| q.jobs.lock().unwrap().len() >= MAX_QUEUE).unwrap_or(true) => Err(None),
             None => {
                 c.insert(url.to_string(), Slot::Pending);
                 Ok(())
@@ -165,7 +176,11 @@ pub fn get(url: &str) -> Option<Image> {
         Ok(()) => {
             if let Some(q) = QUEUE.get() {
                 let mut jobs = q.jobs.lock().unwrap();
-                jobs.push(url.to_string());
+                if low {
+                    jobs.insert(0, url.to_string()); // workers pop from the end: this goes last
+                } else {
+                    jobs.push(url.to_string());
+                }
                 if jobs.len() > MAX_QUEUE {
                     // forget the oldest requests (scrolled past); they can be requested again
                     let excess = jobs.len() - MAX_QUEUE;
