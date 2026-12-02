@@ -100,7 +100,9 @@ component Card inherits Rectangle {
         width: wide ? 150px : parent.width;
         height: mode == "poster" ? parent.width * 1.5 : (mode == "live" ? parent.width * 0.62 : (land ? parent.width * 0.5625 : parent.height - 12px));
         border-radius: 12px;
-        clip: true;
+        // no rounded clip for posters/logos/landscape: thumbnails come with rounded corners baked in
+        // (a rounded clip makes femtovg render each card into an offscreen layer every frame)
+        clip: wide;
         background: mode == "live" ? @linear-gradient(180deg, #1a1f29 0%, #12161e 100%)
                                    : @linear-gradient(160deg, #242c3d 0%, #141923 100%);
         drop-shadow-blur: hover ? 18px : 0px;
@@ -130,7 +132,7 @@ component Card inherits Rectangle {
             rt := Text { text: data.detail; color: #ffd166; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
         }
         // hover: darken + play button
-        Rectangle { background: hover ? #00000059 : transparent; animate background { duration: 140ms; } }
+        Rectangle { border-radius: 12px; background: hover ? #00000059 : transparent; animate background { duration: 140ms; } }
         if hover : Rectangle {
             width: 46px; height: 46px; border-radius: 23px; background: Theme.accent;
             Path { width: 16px; height: 18px; x: 17px; y: 14px; commands: "M 0 0 L 16 9 L 0 18 Z"; fill: Theme.on-accent; }
@@ -138,6 +140,7 @@ component Card inherits Rectangle {
         // poster: title (and year) inside, over a dark fade
         if mode == "poster" : Rectangle {
             y: parent.height * 0.55; height: parent.height * 0.45;
+            border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;
             background: @linear-gradient(180deg, #00000000 0%, #000000d8 100%);
         }
         if mode == "poster" : VerticalLayout {
@@ -158,12 +161,14 @@ component Card inherits Rectangle {
         // live: channel name inside the tile
         if mode == "live" : Rectangle {
             y: parent.height - 34px; height: 34px; background: #00000066;
+            border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;
             Text { x: 12px; width: parent.width - 24px; text: data.name; color: hover ? white : #dfe3ea; font-size: 12px; font-weight: 700;
                    vertical-alignment: center; overflow: elide; }
         }
         // landscape: title inside the art
         if land : Rectangle {
             y: parent.height * 0.45; height: parent.height * 0.55;
+            border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;
             background: @linear-gradient(180deg, #00000000 0%, #000000e0 100%);
         }
         if land : Text {
@@ -176,8 +181,9 @@ component Card inherits Rectangle {
         }
         // watched progress
         if data.progress > 0 : Rectangle {
-            y: parent.height - 5px; height: 5px; background: #00000099;
-            Rectangle { x: 0; width: parent.width * min(1, data.progress); background: Theme.accent; }
+            // inset so it sits inside the rounded corners (no clip on the card any more)
+            x: 6px; width: parent.width - 12px; y: parent.height - 9px; height: 4px; border-radius: 2px; background: #00000099;
+            Rectangle { x: 0; width: parent.width * min(1, data.progress); border-radius: 2px; background: Theme.accent; }
         }
         Rectangle { border-radius: 12px; border-width: hover ? 2px : 1px; border-color: hover ? Theme.accent : #ffffff12; }
     }
@@ -315,11 +321,12 @@ component QuickTile inherits Rectangle {
     callback clicked;
     height: 92px;
     border-radius: 16px;
-    clip: true;
+    // square clip on the icon only: a rounded clip renders the whole tile into a layer every frame
     background: @linear-gradient(120deg, c1 0%, c2 100%);
     drop-shadow-blur: qta.has-hover ? 22px : 8px;
     drop-shadow-color: #00000070;
     // big faint icon in the corner
+    Rectangle { clip: true;
     Path {
         x: parent.width - 96px; y: 22px; width: 84px; height: 84px; opacity: 0.16;
         stroke: white; stroke-width: 6px;
@@ -327,7 +334,7 @@ component QuickTile inherits Rectangle {
                 : icon == "movies" ? "M 3 3 L 21 3 L 21 21 L 3 21 Z M 7 3 L 7 21 M 17 3 L 17 21"
                 : icon == "series" ? "M 3 3 L 10 3 L 10 10 L 3 10 Z M 14 3 L 21 3 L 21 10 L 14 10 Z M 3 14 L 10 14 L 10 21 L 3 21 Z M 14 14 L 21 14 L 21 21 L 14 21 Z"
                 : "M 12 2 L 15 9 L 22 9.5 L 16.5 14 L 18.5 21 L 12 17 L 5.5 21 L 7.5 14 L 2 9.5 L 9 9 Z";
-    }
+    } }
     Rectangle {
         x: 18px; y: (parent.height - 46px) / 2; width: 46px; height: 46px; border-radius: 12px; background: #ffffff2a;
         Path {
@@ -358,14 +365,15 @@ component CatShelf inherits Rectangle {
         content-width: max(self.width, tiles.length * (w + gap) - gap);
         for t[i] in tiles : Rectangle {
             x: i * (w + gap); y: 4px; width: w; height: 100px;
-            border-radius: 14px; clip: true;
+            border-radius: 14px;
             property <[color]> a: [#b8323a55, #5b47c455, #1f8a6355, #b0457e55, #2f6fb055, #a07a2a55];
             property <[color]> b: [#b8323a14, #5b47c414, #1f8a6314, #b0457e14, #2f6fb014, #a07a2a14];
             background: @linear-gradient(130deg, a[t.hue] 0%, b[t.hue] 100%);
-            Path {
-                x: parent.width - 70px; y: 40px; width: 64px; height: 64px; opacity: 0.18; stroke: white; stroke-width: 5px;
-                commands: "M 3 3 L 21 3 L 21 21 L 3 21 Z M 7 3 L 7 21 M 17 3 L 17 21";
-            }
+            Rectangle { clip: true; // square clip (cheap); a rounded clip on the tile is a layer per tile
+                Path {
+                    x: parent.width - 70px; y: 40px; width: 64px; height: 64px; opacity: 0.18; stroke: white; stroke-width: 5px;
+                    commands: "M 3 3 L 21 3 L 21 21 L 3 21 Z M 7 3 L 7 21 M 17 3 L 17 21";
+                } }
             VerticalLayout {
                 padding: 16px; alignment: end; spacing: 2px;
                 Text { text: t.name; color: white; font-size: 14px; font-weight: 800; overflow: elide; }

@@ -93,8 +93,37 @@ fn fetch(agent: &ureq::Agent, dir: &PathBuf, key: &str) -> Option<SharedPixelBuf
     };
     let img = image::load_from_memory(&bytes).ok()?;
     let img = if img.width() > tw || img.height() > th { img.thumbnail(tw, th) } else { img };
-    let rgba = img.to_rgba8();
+    let mut rgba = img.to_rgba8();
+    if !key.starts_with(BIG) {
+        round_corners(&mut rgba);
+    }
     Some(SharedPixelBuffer::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height()))
+}
+
+/// Bake rounded corners into a thumbnail, so cards can show it without a rounded clip
+/// (femtovg draws every rounded clip into an offscreen layer each frame: slow with a full grid).
+/// Radius ≈ 7% of the width, matching the cards' 12px corners at their usual size.
+fn round_corners(img: &mut image::RgbaImage) {
+    let (w, h) = img.dimensions();
+    let r = (w as f32 * 0.07).max(2.0);
+    if (w as f32) < 2.0 * r || (h as f32) < 2.0 * r {
+        return;
+    }
+    let ri = r.ceil() as u32;
+    for y in 0..ri {
+        for x in 0..ri {
+            // distance from the corner circle's centre, sampled at the pixel centre
+            let (dx, dy) = (r - (x as f32 + 0.5), r - (y as f32 + 0.5));
+            let cover = (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+            if cover >= 1.0 {
+                continue;
+            }
+            for (px, py) in [(x, y), (w - 1 - x, y), (x, h - 1 - y), (w - 1 - x, h - 1 - y)] {
+                let p = img.get_pixel_mut(px, py);
+                p[3] = (p[3] as f32 * cover) as u8;
+            }
+        }
+    }
 }
 
 fn finish(url: String, buf: Option<SharedPixelBuffer<Rgba8Pixel>>) {
