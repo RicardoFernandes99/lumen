@@ -5,6 +5,7 @@ mod home;
 mod images;
 mod library;
 mod mpv;
+mod share;
 mod subs;
 mod update;
 mod xtream;
@@ -2404,6 +2405,32 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_set_pref(move |k, v| set_pref(&w.unwrap(), &k, &v));
         ui.on_open_url(|u| open_url(&u));
         let w = ui.as_weak();
+        ui.on_show_share_qr(move || {
+            let ui = w.unwrap();
+            let p = with(|s| {
+                let a = s.cfg.account.clone().unwrap_or_default();
+                share::Payload {
+                    v: 1,
+                    server: a.server,
+                    user: a.username,
+                    pass: a.password,
+                    os_key: s.cfg.opensubtitles_key.clone(),
+                    subdl_key: s.cfg.subdl_key.clone(),
+                    langs: s.cfg.sub_langs.clone(),
+                }
+            });
+            if let Some(img) = share::qr_image(&share::link(&p), 6) {
+                ui.set_share_qr(img);
+                ui.set_share_visible(true);
+            }
+        });
+        let w = ui.as_weak();
+        ui.on_hide_share_qr(move || {
+            let ui = w.unwrap();
+            ui.set_share_visible(false);
+            ui.set_share_qr(slint::Image::default());
+        });
+        let w = ui.as_weak();
         ui.on_check_updates(move || {
             let ui = w.unwrap();
             ui.set_update_status("Checking…".into());
@@ -2569,6 +2596,8 @@ fn main() -> Result<(), slint::PlatformError> {
             let ui = w.unwrap();
             refresh_settings(&ui);
             ui.set_status("".into());
+            ui.set_share_visible(false);
+            ui.set_share_qr(slint::Image::default());
             ui.set_screen("settings".into());
         });
         let w = ui.as_weak();

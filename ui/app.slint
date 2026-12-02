@@ -688,6 +688,10 @@ export component AppWindow inherits Window {
     callback set-pref(string, string);
     callback open-url(string);
     callback check-updates();
+    in property <image> share-qr;
+    in property <bool> share-visible;
+    callback show-share-qr();
+    callback hide-share-qr();
 
     // ---- player
     in property <string> now-playing;
@@ -1470,6 +1474,22 @@ export component AppWindow inherits Window {
                                 SetRow { label: root.acc-user; desc: "Xtream Codes account on " + root.acc-server; }
                                 SetRow { last: true; label: "Sign out"; desc: "Removes the account from this PC. Your history and My list stay.";
                                     PillButton { height: 36px; label: "Sign out"; clicked => { root.logout(); } } }
+                            }
+                            GroupTitle { text: "SHARE TO ANOTHER DEVICE"; }
+                            SetCard {
+                                SetRow { last: !root.share-visible; label: "Sign in on another device";
+                                    desc: "QR code with your server, username, password and subtitle settings.";
+                                    PillButton { height: 36px; label: root.share-visible ? "Hide QR" : "Show QR"; primary: !root.share-visible;
+                                        clicked => { if root.share-visible { root.hide-share-qr(); } else { root.show-share-qr(); } } } }
+                                if root.share-visible : HorizontalLayout {
+                                    padding: 20px; spacing: 24px;
+                                    Rectangle { width: 240px; height: 240px; border-radius: 14px; background: white; clip: true;
+                                        Image { x: 10px; y: 10px; width: 220px; height: 220px; source: root.share-qr; image-fit: contain; image-rendering: pixelated; } }
+                                    VerticalLayout { alignment: center; spacing: 8px; horizontal-stretch: 1;
+                                        Text { text: "Scan with Lumen on your phone or TV."; color: #c8cdd6; font-size: 13px; wrap: word-wrap; }
+                                        Text { text: "Contains your password."; color: #e8b46a; font-size: 12px; }
+                                    }
+                                }
                             }
                         }
 
