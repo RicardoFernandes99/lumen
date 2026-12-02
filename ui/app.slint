@@ -1,7 +1,8 @@
 import { Button, LineEdit, ListView, Slider, ScrollView, Spinner } from "std-widgets.slint";
 
 export struct CategoryData { id: string, name: string, count: string, fav: bool }
-export struct ItemData { name: string, detail: string, kind: string, image: image, has-image: bool, fav: bool, progress: float, sub: string }
+export struct ItemData { name: string, detail: string, kind: string, image: image, has-image: bool, fav: bool, progress: float, sub: string,
+                        badge: string, badge-color: color, uhd: bool, cam: bool }
 export struct SubData { provider: string, lang: string, release: string, extra: string, header: string }
 export struct ProviderData { name: string, count: int }
 export struct HeroData { title: string, meta: string, rating: string, plot: string, kind: string, image: image, has-image: bool }
@@ -142,6 +143,15 @@ component Card inherits Rectangle {
         if mode == "poster" : VerticalLayout {
             x: 12px; width: parent.width - 24px; y: parent.height - self.preferred-height - 12px;
             spacing: 2px;
+            // service / 4K / CAM badges (from the provider tag)
+            if data.badge != "" || data.uhd || data.cam : HorizontalLayout { spacing: 4px; alignment: start; padding-bottom: 3px;
+                if data.badge != "" : Rectangle { height: 16px; width: bt.preferred-width + 10px; border-radius: 4px; background: data.badge-color;
+                    bt := Text { text: data.badge; color: white; font-size: 9px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
+                if data.uhd : Rectangle { height: 16px; width: 22px; border-radius: 4px; background: #f3f4f6;
+                    Text { text: "4K"; color: #0b0e14; font-size: 9px; font-weight: 900; horizontal-alignment: center; vertical-alignment: center; } }
+                if data.cam : Rectangle { height: 16px; width: 30px; border-radius: 4px; background: Theme.danger;
+                    Text { text: "CAM"; color: white; font-size: 9px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
+            }
             Text { text: data.name; color: white; font-size: 13px; font-weight: 700; wrap: word-wrap; overflow: elide; max-height: 36px; }
             if data.sub != "" : Text { text: data.sub; color: #ffffffb0; font-size: 11px; overflow: elide; }
         }
@@ -615,6 +625,9 @@ export component AppWindow inherits Window {
     in-out property <string> sort: "";
     callback cat-search-changed(string);
     callback set-sort(string);
+    in property <[CategoryData]> badge-filters;
+    in property <string> badge-filter;
+    callback set-badge-filter(string);
     callback open-item(int);
     callback request-images(int, int);
     callback toggle-fav(int);
@@ -937,6 +950,12 @@ export component AppWindow inherits Window {
                     text <=> root.search;
                     edited(t) => { root.search-changed(t); }
                 }
+            }
+            // Movies / Series: filter by service or 4K (from the provider tags)
+            if (root.tab == "movies" || root.tab == "series") && !root.in-series && root.badge-filters.length > 0 : HorizontalLayout {
+                padding-left: 28px; padding-right: 28px; padding-bottom: 10px; spacing: 6px; alignment: start;
+                Pill { label: "All"; active: root.badge-filter == ""; clicked => { root.set-badge-filter(root.badge-filter); } }
+                for c in root.badge-filters : Pill { label: c.name + "  " + c.count; active: c.id == root.badge-filter; clicked => { root.set-badge-filter(c.id); } }
             }
             if root.tab == "mylist" && !root.in-series : HorizontalLayout {
                 padding-left: 28px; padding-right: 28px; padding-bottom: 10px; spacing: 6px; alignment: start;

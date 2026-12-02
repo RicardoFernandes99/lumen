@@ -81,6 +81,8 @@ pub struct Item {
     pub backdrop: String,
     /// live: XMLTV channel id for the TV guide
     pub epg_id: String,
+    /// provider tag stripped from the front of the name, e.g. "4K-NF", "D+", "EN-CAM" (see `badges`)
+    pub tag: String,
 }
 
 /// One TV guide entry (times are unix seconds).
@@ -303,6 +305,7 @@ impl Client {
                 backdrop: first_str(it.get("backdrop_path")),
                 epg_id: s(it, "epg_channel_id"),
                 id,
+                tag: if kind == Kind::Live { String::new() } else { name_tag(&raw) },
                 name: if kind == Kind::Live { raw } else { display_name(&raw) },
                 ext: if ext.is_empty() { "mp4".into() } else { ext },
                 kind,
@@ -565,11 +568,73 @@ fn now() -> i64 {
 
 /// Strip provider tags like "4K-NF - ", "NF - ", "EN - ", "PT | " from movie/series names.
 pub fn display_name(raw: &str) -> String {
+    let out = tag_re().replace(raw, "").trim().to_string();
+    if out.is_empty() { raw.trim().to_string() } else { out }
+}
+
+fn tag_re() -> &'static regex::Regex {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     // one tag only: a second "XX - " is part of the title ("EN - X-Men", "EN - NCIS: New York", "NF - 2:22")
-    let re = RE.get_or_init(|| regex::Regex::new(r"^\s*[A-Z0-9]{1,5}\+?(?:-[A-Z0-9]{1,5}\+?)*\s*[-|:]\s*").unwrap());
-    let out = re.replace(raw, "").trim().to_string();
-    if out.is_empty() { raw.trim().to_string() } else { out }
+    RE.get_or_init(|| regex::Regex::new(r"^\s*([A-Z0-9]{1,5}\+?(?:-[A-Z0-9]{1,5}\+?)*)\s*[-|:]\s*").unwrap())
+}
+
+/// The provider tag in front of a name: "4K-NF - The Child" -> "4K-NF" ("" when there is none).
+pub fn name_tag(raw: &str) -> String {
+    tag_re().captures(raw).map(|c| c[1].to_string()).unwrap_or_default()
+}
+
+/// What a provider tag (plus a few name suffixes) tells us about a title.
+#[derive(Debug, Default, PartialEq)]
+pub struct Badges {
+    /// streaming service / studio, display name ("" for the general catalogue)
+    pub service: &'static str,
+    /// 4K version
+    pub uhd: bool,
+    /// recorded in a cinema (CAM / Telesync)
+    pub cam: bool,
+}
+
+pub fn badges(tag: &str, name: &str) -> Badges {
+    let lower = name.to_lowercase();
+    let mut b = Badges {
+        uhd: lower.contains("(4k)"),
+        cam: lower.contains("(cam)") || lower.contains("(telesync)"),
+        ..Default::default()
+    };
+    for part in tag.split('-') {
+        match part {
+            "4K" => b.uhd = true,
+            "CAM" => b.cam = true,
+            p if b.service.is_empty() => b.service = service_name(p),
+            _ => {}
+        }
+    }
+    b
+}
+
+/// Provider service codes -> names shown on badges and filters. Unknown codes (EN, TOP, DO…) show nothing.
+pub fn service_name(code: &str) -> &'static str {
+    match code {
+        "NF" => "Netflix",
+        "AMZ" => "Prime Video",
+        "D+" => "Disney+",
+        "A+" => "Apple TV+",
+        "P+" => "Paramount+",
+        "PRMT" => "Paramount",
+        "UNV" => "Universal",
+        "VP" => "Viaplay",
+        "DSC+" => "Discovery+",
+        "NICK" => "Nickelodeon",
+        "SKY" => "Sky",
+        "PCOK" => "Peacock",
+        "CR" => "Crunchyroll",
+        "SHWT" => "Showtime",
+        "OSN+" => "OSN+",
+        "MRVL" => "Marvel",
+        "DWA" => "DreamWorks",
+        "007" => "007",
+        _ => "",
+    }
 }
 
 /// "4K-OSN+ - Show (2021) (US) - S01E01 - Hello It's Me" -> "Hello It's Me"
@@ -603,6 +668,15 @@ mod tests {
         assert_eq!(d("EN-TOP - 250. Laapataa Ladies (2024)"), "250. Laapataa Ladies (2024)");
         assert_eq!(super::episode_title("4K-OSN+ - And Just Like That... (2021) (US) - S01E01 - Hello It's Me", 1, 1), "Hello It's Me");
         assert_eq!(super::episode_title("Pilot", 1, 1), "Pilot");
+        use super::{badges, name_tag, Badges};
+        assert_eq!(name_tag("4K-NF - The Child (2025)"), "4K-NF");
+        assert_eq!(name_tag("EN - X-Men (2000)"), "EN");
+        assert_eq!(name_tag("The Hunchback"), "");
+        assert_eq!(badges("4K-NF", "The Child"), Badges { service: "Netflix", uhd: true, cam: false });
+        assert_eq!(badges("EN-CAM", "Superman (2025)"), Badges { service: "", uhd: false, cam: true });
+        assert_eq!(badges("EN", "Black Widow (2021) (4K)"), Badges { service: "", uhd: true, cam: false });
+        assert_eq!(badges("EN-TOP", "250. Laapataa Ladies"), Badges::default());
+        assert_eq!(badges("D+", "x").service, "Disney+");
         assert_eq!(super::norm_channel("MEO: RTP 1 ᴿᴬᵂ"), "rtp1");
         assert_eq!(super::norm_channel("RTP 1 HD"), "rtp1");
         assert_eq!(super::norm_channel("VO: SIC NOTÍCIAS ᴴᴰ"), "sicnotcias");

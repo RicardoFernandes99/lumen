@@ -24,6 +24,8 @@ pub struct Entry {
     pub position: f64,
     pub duration: f64,
     pub updated: i64,
+    /// provider tag (badges)
+    pub tag: String,
 }
 
 /// Seconds watched before an item shows up in "Continue watching".
@@ -49,6 +51,7 @@ impl Entry {
             tmdb: item.tmdb.clone(),
             season: item.season,
             episode: item.episode,
+            tag: item.tag.clone(),
             ..Default::default()
         }
     }
@@ -69,6 +72,7 @@ impl Entry {
             season: self.season,
             episode: self.episode,
             image: self.image.clone(),
+            tag: self.tag.clone(),
             ..Default::default()
         }
     }

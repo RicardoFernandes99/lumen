@@ -34,6 +34,9 @@ struct State {
     rows: Option<Rc<VecModel<ItemData>>>,
     row_urls: Vec<String>,
     filter: String,
+    /// Movies / Series: service name or "4K" picked in the badge pills ("" = everything)
+    badge_filter: String,
+    badge_pills: Vec<(String, usize)>,
     series: Option<SeriesView>,
     gen: u64,
     settings_langs: Vec<String>,
@@ -204,6 +207,7 @@ fn load_tab(ui: &AppWindow, tab: &str) {
         s.tab = Some(kind);
         s.series = None;
         s.filter.clear();
+        s.badge_filter.clear();
         s.gen += 1;
         (s.client.clone(), s.gen)
     });
@@ -402,7 +406,30 @@ fn refresh_items(ui: &AppWindow) {
             None => s.items.clone(),
         };
         let f = s.filter.to_lowercase();
-        s.shown = (0..source.len()).filter(|&i| f.is_empty() || source[i].name.to_lowercase().contains(&f)).collect();
+        // badge pills (Movies / Series only): services found in this list + 4K, with counts
+        let pills_on = s.series.is_none() && matches!(s.tab, Some(Kind::Movie) | Some(Kind::Series));
+        let marks: Vec<xtream::Badges> = if pills_on { source.iter().map(|it| xtream::badges(&it.tag, &it.name)).collect() } else { Vec::new() };
+        let mut pills: Vec<(String, usize)> = Vec::new();
+        for b in &marks {
+            if !b.service.is_empty() {
+                match pills.iter_mut().find(|(n, _)| n == b.service) {
+                    Some(p) => p.1 += 1,
+                    None => pills.push((b.service.to_string(), 1)),
+                }
+            }
+        }
+        pills.sort_by(|a, b| b.1.cmp(&a.1));
+        let uhd = marks.iter().filter(|b| b.uhd).count();
+        if uhd > 0 {
+            pills.insert(0, ("4K".into(), uhd));
+        }
+        let bf = s.badge_filter.clone();
+        if !bf.is_empty() && !pills.iter().any(|(n, _)| *n == bf) {
+            pills.push((bf.clone(), 0));
+        }
+        s.badge_pills = if pills.is_empty() { Vec::new() } else { pills };
+        let keep = |i: usize| bf.is_empty() || marks.get(i).map(|b| if bf == "4K" { b.uhd } else { b.service == bf }).unwrap_or(true);
+        s.shown = (0..source.len()).filter(|&i| keep(i) && (f.is_empty() || source[i].name.to_lowercase().contains(&f))).collect();
         if s.series.is_none() {
             match s.sort.as_str() {
                 "newest" => s.shown.sort_by(|&a, &b| source[b].added.cmp(&source[a].added)),
@@ -425,7 +452,7 @@ fn refresh_items(ui: &AppWindow) {
                 let kind = library::kind_str(it.kind);
                 let series_id = s.series.as_ref().map(|sv| sv.id.as_str()).unwrap_or("");
                 let progress = item_progress(&s.lib, it, series_id);
-                ItemData {
+                let mut d = ItemData {
                     name: name.into(),
                     detail: if it.kind == Kind::Episode { SharedString::new() } else { it.detail.clone().into() },
                     kind: it.kind.as_str().into(),
@@ -434,7 +461,10 @@ fn refresh_items(ui: &AppWindow) {
                     fav: s.lib.is_fav(kind, &it.id),
                     progress,
                     sub: SharedString::new(),
-                }
+                    ..Default::default()
+                };
+                set_badges(&mut d, &it.tag, &it.name);
+                d
             })
             .collect();
         s.row_urls = s.shown.iter().map(|&i| source[i].image.clone()).collect();
@@ -443,6 +473,9 @@ fn refresh_items(ui: &AppWindow) {
     let m = Rc::new(VecModel::from(rows));
     with(|s| s.rows = Some(m.clone()));
     ui.set_items(ModelRc::from(m));
+    let (pills, bf) = with(|s| (s.badge_pills.clone(), s.badge_filter.clone()));
+    ui.set_badge_filters(model(pills.into_iter().map(|(n, c)| CategoryData { id: n.clone().into(), name: n.into(), count: fmt_count(c).into(), fav: false }).collect()));
+    ui.set_badge_filter(bf.into());
     request_images(0, 60);
     ui.set_status(if shown == total { format!("{total} {}", if total == 1 { "item" } else { "items" }) } else { format!("{shown} of {total}") }.into());
 }
@@ -1066,8 +1099,43 @@ fn entry_card(e: &Entry, continue_row: bool) -> (ItemData, String) {
         fav: false,
         progress: if continue_row && e.duration > 0.0 && !(is_ep && e.finished()) { (e.position / e.duration) as f32 } else { 0.0 },
         sub: sub.into(),
+        ..Default::default()
     };
+    let mut data = data;
+    if !continue_row && !is_ep {
+        set_badges(&mut data, &e.tag, &e.name);
+    }
     (data, url)
+}
+
+/// Poster badges from the provider tag: service name + colour, 4K, CAM.
+fn set_badges(d: &mut ItemData, tag: &str, name: &str) {
+    let b = xtream::badges(tag, name);
+    d.badge = b.service.into();
+    d.badge_color = service_color(b.service);
+    d.uhd = b.uhd;
+    d.cam = b.cam;
+}
+
+fn service_color(service: &str) -> slint::Color {
+    let rgb = match service {
+        "Netflix" => 0xe50914,
+        "Prime Video" => 0x00a8e1,
+        "Disney+" => 0x1a3cc8,
+        "Apple TV+" => 0x3a3a3c,
+        "Paramount+" | "Paramount" => 0x0064ff,
+        "Viaplay" => 0xd6006f,
+        "Discovery+" => 0x2175d9,
+        "Nickelodeon" => 0xf57b20,
+        "Sky" => 0x6b2fbf,
+        "Peacock" => 0x111111,
+        "Crunchyroll" => 0xf47521,
+        "Showtime" => 0xb10000,
+        "Marvel" => 0xc8102e,
+        "DreamWorks" => 0x1e5fa8,
+        _ => 0x4a5263,
+    };
+    slint::Color::from_rgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
 fn item_card(it: &Item, lib: &Library) -> (ItemData, String) {
@@ -1081,7 +1149,10 @@ fn item_card(it: &Item, lib: &Library) -> (ItemData, String) {
         fav: lib.is_fav(library::kind_str(it.kind), &it.id),
         progress: item_progress(lib, it, ""),
         sub: if it.kind == Kind::Series { it.year.clone() } else { String::new() }.into(),
+        ..Default::default()
     };
+    let mut data = data;
+    set_badges(&mut data, &it.tag, &it.name);
     (data, it.image.clone())
 }
 
@@ -1221,7 +1292,7 @@ fn refresh_catalog(ui: &AppWindow, client: Client, key: String) {
                 let to_save = (*cat).clone();
                 bg(ui, move || {
                     let f = home::featured(&c2, &movies, 8);
-                    home::save_cache(&home::CacheFile { key, saved: home::now(), catalog: to_save, featured: f.clone() });
+                    home::save_cache(&home::CacheFile { key: format!("{key}|{}", home::CACHE_VERSION), saved: home::now(), catalog: to_save, featured: f.clone() });
                     f
                 }, |ui, list| {
                     if list.is_empty() {
@@ -2548,6 +2619,12 @@ fn main() -> Result<(), slint::PlatformError> {
         });
         let w = ui.as_weak();
         ui.on_global_search(move |t| global_search(&w.unwrap(), &t));
+        let w = ui.as_weak();
+        ui.on_set_badge_filter(move |k| {
+            // clicking the active pill again clears it
+            with(|s| s.badge_filter = if s.badge_filter == k.as_str() { String::new() } else { k.to_string() });
+            refresh_items(&w.unwrap());
+        });
         let w = ui.as_weak();
         ui.on_set_sort(move |k| {
             with(|s| s.sort = k.to_string());

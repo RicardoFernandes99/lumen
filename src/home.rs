@@ -39,10 +39,13 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// Bump when Item gains fields the old cache doesn't have (v2: provider tags).
+pub const CACHE_VERSION: &str = "v2";
+
 pub fn load_cache(key: &str) -> Option<CacheFile> {
     let bytes = std::fs::read(cache_dir().join("catalog.json")).ok()?;
     let c: CacheFile = serde_json::from_slice(&bytes).ok()?;
-    (c.key == key && !c.catalog.movies.is_empty()).then_some(c)
+    (c.key == format!("{key}|{CACHE_VERSION}") && !c.catalog.movies.is_empty()).then_some(c)
 }
 
 pub fn save_cache(c: &CacheFile) {
