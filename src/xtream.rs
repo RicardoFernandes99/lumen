@@ -566,7 +566,8 @@ fn now() -> i64 {
 /// Strip provider tags like "4K-NF - ", "NF - ", "EN - ", "PT | " from movie/series names.
 pub fn display_name(raw: &str) -> String {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let re = RE.get_or_init(|| regex::Regex::new(r"^\s*(?:[A-Z0-9]{1,5}\+?(?:-[A-Z0-9]{1,5}\+?)*\s*[-|:]\s*)+").unwrap());
+    // one tag only: a second "XX - " is part of the title ("EN - X-Men", "EN - NCIS: New York", "NF - 2:22")
+    let re = RE.get_or_init(|| regex::Regex::new(r"^\s*[A-Z0-9]{1,5}\+?(?:-[A-Z0-9]{1,5}\+?)*\s*[-|:]\s*").unwrap());
     let out = re.replace(raw, "").trim().to_string();
     if out.is_empty() { raw.trim().to_string() } else { out }
 }
@@ -594,6 +595,12 @@ mod tests {
         assert_eq!(d("M3GAN 2.0 (2025)"), "M3GAN 2.0 (2025)");
         assert_eq!(d("OSN+ - And Just Like That... (2021) (US)"), "And Just Like That... (2021) (US)");
         assert_eq!(d("4K-OSN+ - And Just Like That... (2021)"), "And Just Like That... (2021)");
+        assert_eq!(d("EN - X-Men: First Class (2011)"), "X-Men: First Class (2011)");
+        assert_eq!(d("EN - NCIS: New York (2026) (US)"), "NCIS: New York (2026) (US)");
+        assert_eq!(d("NF - 2:22"), "2:22");
+        assert_eq!(d("D+ - 9-1-1: Lone Star (2020) (US)"), "9-1-1: Lone Star (2020) (US)");
+        assert_eq!(d("AMZ: MELANIA the Series (2026) (US)"), "MELANIA the Series (2026) (US)");
+        assert_eq!(d("EN-TOP - 250. Laapataa Ladies (2024)"), "250. Laapataa Ladies (2024)");
         assert_eq!(super::episode_title("4K-OSN+ - And Just Like That... (2021) (US) - S01E01 - Hello It's Me", 1, 1), "Hello It's Me");
         assert_eq!(super::episode_title("Pilot", 1, 1), "Pilot");
         assert_eq!(super::norm_channel("MEO: RTP 1 ᴿᴬᵂ"), "rtp1");
