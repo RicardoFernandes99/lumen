@@ -2,10 +2,29 @@ use std::path::PathBuf;
 
 fn main() {
     let cfg = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+
+    // Android: its own screens, and libmpv from android/libs/<abi> (packaged into the APK by cargo-apk)
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        slint_build::compile_with_config("ui/android.slint", cfg).expect("failed to compile Slint UI");
+        let abi = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+            Ok("aarch64") => "arm64-v8a",
+            Ok("x86_64") => "x86_64",
+            Ok("arm") => "armeabi-v7a",
+            _ => "x86",
+        };
+        let libs = manifest.join("android").join("libs").join(abi);
+        if !libs.join("libmpv.so").exists() {
+            println!("cargo:warning=android/libs/{abi}/libmpv.so missing: run tools/fetch_libmpv_android.ps1");
+        }
+        println!("cargo:rustc-link-search=native={}", libs.display());
+        println!("cargo:rustc-link-lib=dylib=mpv");
+        println!("cargo:rerun-if-changed=ui/android.slint");
+        return;
+    }
     slint_build::compile_with_config("ui/app.slint", cfg).expect("failed to compile Slint UI");
 
     // Link against libmpv (import library generated into vendor/mpv).
-    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let mpv_dir = manifest.join("vendor").join("mpv");
     println!("cargo:rustc-link-search=native={}", mpv_dir.display());
     println!("cargo:rustc-link-lib=dylib=mpv");

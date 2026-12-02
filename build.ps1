@@ -5,13 +5,30 @@
 #   .\build.ps1 -Release     # optimized build
 #   .\build.ps1 -Run         # build and start the app
 #   .\build.ps1 -Test        # run unit tests
-param([switch]$Release, [switch]$Run, [switch]$Test)
+#   .\build.ps1 -Android     # Android APK (arm64 phones + x86_64 emulator); add -Release for a release APK
+#   .\build.ps1 -Android -Run  # build, install and start it on the connected phone / running emulator
+param([switch]$Release, [switch]$Run, [switch]$Test, [switch]$Android)
 
 # Prefer rustup's cargo over any older standalone Rust install.
 $env:PATH = "$env:USERPROFILE\.cargo\bin;" + $env:PATH
 # MSYS2 UCRT64 gcc/windres (C parts of some crates, e.g. ring, and the icon resource)
 if (Test-Path "C:\msys64\ucrt64\bin") { $env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH }
 Set-Location $PSScriptRoot
+
+if ($Android) {
+    $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
+    $env:ANDROID_HOME = $sdk
+    if (-not $env:ANDROID_NDK_ROOT) {
+        $ndk = Get-ChildItem "$sdk\ndk" -Directory -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
+        if (-not $ndk) { Write-Error "No Android NDK: install it in Android Studio (SDK Manager -> SDK Tools -> NDK)"; exit 1 }
+        $env:ANDROID_NDK_ROOT = $ndk.FullName
+    }
+    if (-not (Test-Path "$PSScriptRoot\android\libs\arm64-v8a\libmpv.so")) { & "$PSScriptRoot\tools\fetch_libmpv_android.ps1" }
+    $env:PATH = "$sdk\platform-tools;" + $env:PATH
+    $cmd = if ($Run) { "run" } else { "build" }
+    cargo apk $cmd --lib @(if ($Release) { "--release" })
+    exit $LASTEXITCODE
+}
 
 # Import library for libmpv (GNU linker format), generated once from the .def file.
 $mpv = Join-Path $PSScriptRoot "vendor\mpv"

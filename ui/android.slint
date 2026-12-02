@@ -1,0 +1,61 @@
+// Lumen for Android: proof of concept (sign in, channel list, play).
+// The real phone screens come later; this only proves the build, libmpv and video rendering.
+import { LineEdit, Button, ListView } from "std-widgets.slint";
+
+export struct Channel { name: string }
+
+export component AppWindow inherits Window {
+    // "login" | "channels" | "player"
+    in-out property <string> screen: "login";
+    in-out property <string> server;
+    in-out property <string> username;
+    in-out property <string> password;
+    in property <string> status;
+    in property <bool> busy;
+    in property <[Channel]> channels;
+    in property <string> playing;
+    callback sign-in();
+    callback play(int);
+    callback stop();
+
+    // the player screen is see-through: mpv draws the video underneath
+    background: root.screen == "player" ? transparent : #0b0e14;
+
+    if root.screen == "login" : VerticalLayout {
+        padding: 24px; spacing: 12px; alignment: center;
+        Text { text: "Lumen"; color: white; font-size: 32px; font-weight: 800; horizontal-alignment: center; }
+        Text { text: "Sign in to your Xtream account"; color: #9aa3b2; font-size: 14px; horizontal-alignment: center; }
+        LineEdit { text <=> root.server; placeholder-text: "Server (http://host:port)"; }
+        LineEdit { text <=> root.username; placeholder-text: "Username"; }
+        LineEdit { text <=> root.password; placeholder-text: "Password"; input-type: password; }
+        Button { text: root.busy ? "Signing in…" : "Sign in"; enabled: !root.busy; primary: true; clicked => { root.sign-in(); } }
+        Text { text: root.status; color: #ff6b6b; font-size: 13px; wrap: word-wrap; horizontal-alignment: center; }
+    }
+
+    if root.screen == "channels" : VerticalLayout {
+        padding-top: 16px;
+        Text { text: "Live TV"; color: white; font-size: 24px; font-weight: 800; x: 16px; height: 44px; }
+        Text { text: root.status; color: #9aa3b2; font-size: 12px; x: 16px; height: 20px; }
+        ListView {
+            for c[i] in root.channels : Rectangle {
+                height: 56px;
+                background: ta.pressed ? #ffffff1a : transparent;
+                Text { x: 16px; width: parent.width - 32px; text: c.name; color: #e6e9ef; font-size: 16px; vertical-alignment: center; overflow: elide; }
+                Rectangle { y: parent.height - 1px; height: 1px; background: #ffffff10; }
+                ta := TouchArea { clicked => { root.play(i); } }
+            }
+        }
+    }
+
+    if root.screen == "player" : Rectangle {
+        // tap anywhere for the controls; for now just a back button and the channel name
+        HorizontalLayout {
+            y: 12px; height: 48px; padding-left: 12px; padding-right: 12px; spacing: 12px;
+            Rectangle { width: 48px; height: 48px; border-radius: 24px; background: #000000a0;
+                Text { text: "‹"; color: white; font-size: 30px; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { clicked => { root.stop(); } } }
+            Text { text: root.playing; color: white; font-size: 16px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+        }
+        if root.status != "" : Text { text: root.status; color: white; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+    }
+}

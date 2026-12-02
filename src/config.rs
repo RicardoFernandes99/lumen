@@ -66,8 +66,17 @@ impl Default for Config {
     }
 }
 
+/// Android: the app's private storage (there is no config dir there). Set once at start-up.
+static BASE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[allow(dead_code)] // used by the Android build
+pub fn set_base_dir(p: PathBuf) {
+    let _ = BASE_DIR.set(p);
+}
+
 pub fn app_dir() -> PathBuf {
-    let d = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("lumen");
+    let base = BASE_DIR.get().cloned().or_else(dirs::config_dir).unwrap_or_else(|| PathBuf::from("."));
+    let d = base.join("lumen");
     let _ = std::fs::create_dir_all(&d);
     d
 }

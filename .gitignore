@@ -10,3 +10,6 @@
 /installer/Output/
 /tools/samples/
 /HANDOFF.md
+
+# Android: prebuilt libmpv + ffmpeg (tools/fetch_libmpv_android.ps1)
+android/libs/

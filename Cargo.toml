@@ -7,14 +7,12 @@ description = "Lightweight IPTV player (Xtream Codes) with working multi-languag
 build = "build.rs"
 
 [dependencies]
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility"] }
 ureq = { version = "3", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 encoding_rs = "0.8"
 chardetng = "1"
-rfd = "0.18"
 dirs = "7"
 regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -22,6 +20,49 @@ base64 = "0.22"
 quick-xml = "0.37"
 qrcode = { version = "0.14", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+
+# desktop (Windows): winit window + femtovg (OpenGL) renderer, native file dialogs
+[target.'cfg(not(target_os = "android"))'.dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility"] }
+rfd = "0.18"
+
+# Android: Slint's android-activity backend (Skia over OpenGL ES)
+[target.'cfg(target_os = "android")'.dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-android-activity-06"] }
+ndk-context = "0.1"
+
+# The Android app is this library (src/android.rs); on Windows it builds to an empty stub.
+[lib]
+name = "lumen_android"
+path = "src/android.rs"
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "lumen"
+path = "src/main.rs"
+
+# ---- Android packaging (cargo-apk): build.ps1 -Android
+[package.metadata.android]
+package = "app.lumen.player"
+apk_name = "lumen"
+build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
+# prebuilt libmpv + ffmpeg per ABI (tools/fetch_libmpv_android.ps1)
+runtime_libs = "android/libs"
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 35
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[package.metadata.android.application]
+label = "Lumen"
+# Xtream servers are usually plain http
+uses_cleartext_traffic = true
+
+[package.metadata.android.application.activity]
+config_changes = "orientation|screenSize|screenLayout|keyboardHidden"
 
 [build-dependencies]
 slint-build = "1.19"
