@@ -160,3 +160,7 @@ Env vars: `FERRO_MPV_LOG=<file>` (verbose mpv log), `FERRO_HWDEC=<mode>` (defaul
   The Android app scans it and signs in.
 - Phone → TV: the TV app shows a QR with a one-time pairing URL on the local network (`http://<tv-ip>:<port>/pair?code=...`);
   the phone scans it and POSTs the account to the TV. Nothing goes through the internet.
+- Generalised (user, 2026-12-02): every device can do both directions —
+  **"Share account"** (signed-in device shows a QR) and **"Sign in with QR"** (login screen scans one, or shows
+  a pairing QR if the device has no camera, e.g. TV/PC). Same payload everywhere: server, user, password,
+  subtitle keys, subtitle languages. PC can also scan via webcam or by pasting the `lumen://` link.
