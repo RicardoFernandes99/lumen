@@ -164,3 +164,14 @@ Env vars: `FERRO_MPV_LOG=<file>` (verbose mpv log), `FERRO_HWDEC=<mode>` (defaul
   **"Share account"** (signed-in device shows a QR) and **"Sign in with QR"** (login screen scans one, or shows
   a pairing QR if the device has no camera, e.g. TV/PC). Same payload everywhere: server, user, password,
   subtitle keys, subtitle languages. PC can also scan via webcam or by pasting the `lumen://` link.
+
+## Publishing a new version (auto-update)
+
+Repo: https://github.com/RicardoFernandes99/lumen (public). Commits use the GitHub noreply email (set in this repo's git config).
+1. Bump the version in `Cargo.toml`, `assets/lumen.rc` (4 places) and `installer/lumen.iss`.
+2. `.\build.ps1 -Release`, then `ISCC installer\lumen.iss` → `installer\Output\Lumen-Setup-X.Y.Z.exe`.
+3. Commit, `git tag vX.Y.Z`, `git push origin main vX.Y.Z`.
+4. `gh release create vX.Y.Z installer\Output\Lumen-Setup-X.Y.Z.exe --title "Lumen X.Y.Z" --notes "..."`.
+Installed copies see "Update X.Y.Z" next to the logo on their next start (src/update.rs checks releases/latest,
+needs an asset named `Lumen-Setup*.exe`); one click downloads it, installs silently and restarts Lumen.
+Tested 0.1.0 → 0.1.1 on 2026-12-02.
