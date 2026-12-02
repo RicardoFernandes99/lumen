@@ -1,7 +1,7 @@
 import { Button, LineEdit, ListView, Slider, ScrollView, Spinner } from "std-widgets.slint";
 
 export struct CategoryData { id: string, name: string }
-export struct ItemData { name: string, detail: string, kind: string, image: image, has-image: bool }
+export struct ItemData { name: string, detail: string, kind: string, image: image, has-image: bool, fav: bool, progress: float, sub: string }
 export struct SubData { provider: string, lang: string, release: string, extra: string }
 export struct LangData { code: string, name: string, order: int }
 
@@ -89,7 +89,10 @@ component NavItem inherits Rectangle {
 component Card inherits Rectangle {
     in property <ItemData> data;
     in property <string> mode: "poster";
+    // corner action: fav (star toggle) | remove (hide from continue watching) | none
+    in property <string> action: "fav";
     callback clicked;
+    callback action-clicked;
     property <bool> hover: ta.has-hover;
     property <bool> wide: mode == "episode";
 
@@ -138,6 +141,11 @@ component Card inherits Rectangle {
             width: 46px; height: 46px; border-radius: 23px; background: Theme.accent;
             Path { width: 16px; height: 18px; x: 17px; y: 14px; commands: "M 0 0 L 16 9 L 0 18 Z"; fill: Theme.on-accent; }
         }
+        // watched progress
+        if data.progress > 0 : Rectangle {
+            y: parent.height - 5px; height: 5px; background: #00000099;
+            Rectangle { x: 0; width: parent.width * min(1, data.progress); background: Theme.accent; }
+        }
         Rectangle { border-radius: 12px; border-width: hover ? 2px : 1px; border-color: hover ? Theme.accent : #ffffff12; }
     }
 
@@ -146,9 +154,10 @@ component Card inherits Rectangle {
         text: data.name; overflow: elide;
         color: hover ? Theme.accent : Theme.text; font-size: 13px; font-weight: 600;
     }
-    if !wide && mode == "poster" && data.kind == "series" && data.detail != "" : Text {
+    if !wide && (data.sub != "" || (mode == "poster" && data.kind == "series" && data.detail != "")) : Text {
         x: 2px; y: art.height + 28px; width: parent.width - 4px;
-        text: data.detail; overflow: elide; color: Theme.dim; font-size: 12px;
+        text: data.sub != "" ? data.sub : data.detail; overflow: elide;
+        color: data.sub != "" ? #c9cfda : Theme.dim; font-size: 12px;
     }
     if wide : Rectangle {
         x: art.width + 16px; width: parent.width - art.width - 16px; height: art.height;
@@ -158,6 +167,131 @@ component Card inherits Rectangle {
                font-size: 15px; font-weight: 600; vertical-alignment: center; overflow: elide; }
     }
     ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+
+    // corner button (on top of the main touch area)
+    Rectangle {
+        visible: !wide && action != "none" && (hover || star-ta.has-hover || (action == "fav" && data.fav));
+        x: mode == "live" ? art.width - self.width - 8px : 8px;
+        y: art.y + (mode == "live" ? 8px : 8px);
+        width: 30px; height: 30px; border-radius: 15px;
+        background: star-ta.has-hover ? #000000e0 : #000000a8;
+        if action == "fav" : Text {
+            text: "★"; font-size: 15px;
+            color: data.fav ? Theme.accent : (star-ta.has-hover ? white : #ffffffa0);
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        if action == "remove" : Path {
+            width: 10px; height: 10px; x: 10px; y: 10px;
+            commands: "M 0 0 L 10 10 M 10 0 L 0 10";
+            stroke: star-ta.has-hover ? white : #ffffffb0; stroke-width: 2px;
+        }
+        star-ta := TouchArea { clicked => { root.action-clicked(); } mouse-cursor: pointer; }
+    }
+}
+
+component ShelfArrow inherits Rectangle {
+    in property <bool> left;
+    callback clicked;
+    y: 6px + (168px * 1.5 - self.height) / 2;
+    width: 40px; height: 40px; border-radius: 20px;
+    background: ata.has-hover ? Theme.accent : #000000c0;
+    border-width: 1px; border-color: #ffffff22;
+    Path {
+        width: 9px; height: 14px; x: left ? 14px : 17px; y: 13px;
+        commands: left ? "M 9 0 L 2 7 L 9 14" : "M 0 0 L 7 7 L 0 14";
+        stroke: ata.has-hover ? Theme.on-accent : white; stroke-width: 2.5px;
+    }
+    ata := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+// Horizontal row of cards on the home screen, with scroll buttons.
+component Shelf inherits Rectangle {
+    in property <[ItemData]> items;
+    in property <string> action;
+    callback open(int);
+    callback act(int);
+    property <length> card-w: 168px;
+    property <length> gap: 18px;
+    property <length> step: card-w + gap;
+    height: card-w * 1.5 + 64px;
+    fl := Flickable {
+        content-width: max(self.width, items.length * step - gap);
+        interactive: true;
+        for it[i] in items : Card {
+            x: i * step; y: 6px;
+            width: card-w; height: card-w * 1.5 + 50px;
+            data: it;
+            mode: it.kind == "live" ? "live" : "poster";
+            action: root.action;
+            clicked => { root.open(i); }
+            action-clicked => { root.act(i); }
+        }
+    }
+    if fl.content-x < 0 : ShelfArrow { x: -6px; left: true; clicked => { fl.content-x = min(0, fl.content-x + fl.width - step); } }
+    if fl.content-x > fl.width - fl.content-width + 1px : ShelfArrow {
+        x: parent.width - self.width + 6px; left: false;
+        clicked => { fl.content-x = max(fl.width - fl.content-width, fl.content-x - fl.width + step); }
+    }
+}
+
+// Video seek bar: thin track, grows on hover, drag to scrub.
+component SeekBar inherits Rectangle {
+    in property <float> value;
+    in property <float> maximum;
+    callback seek(float);
+    property <bool> dragging;
+    property <float> drag-value;
+    property <float> shown: dragging ? drag-value : value;
+    property <float> frac: maximum > 0 ? max(0, min(1, shown / maximum)) : 0;
+    property <bool> big: ta.has-hover || dragging;
+    height: 20px;
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: big ? 6px : 4px;
+        border-radius: 3px;
+        background: #ffffff38;
+        animate height { duration: 100ms; }
+        Rectangle { x: 0; width: parent.width * frac; border-radius: 3px; background: Theme.accent; }
+    }
+    if big : Rectangle {
+        x: parent.width * frac - 8px; y: (parent.height - 16px) / 2;
+        width: 16px; height: 16px; border-radius: 8px; background: white;
+        drop-shadow-blur: 6px; drop-shadow-color: #00000088;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                root.dragging = true;
+                root.drag-value = max(0, min(1, self.mouse-x / self.width)) * root.maximum;
+            }
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up && root.dragging) {
+                root.dragging = false;
+                root.seek(root.drag-value);
+            }
+        }
+        moved => {
+            if (root.dragging) { root.drag-value = max(0, min(1, self.mouse-x / self.width)) * root.maximum; }
+        }
+    }
+}
+
+// Round player button with a drawn icon: play | pause | back
+component RoundButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> primary;
+    in property <length> size: 44px;
+    callback clicked;
+    width: size; height: size; border-radius: size / 2;
+    background: primary ? (rta.has-hover ? Theme.accent2 : Theme.accent) : (rta.has-hover ? #ffffff2e : #ffffff17);
+    property <color> fg: primary ? Theme.on-accent : white;
+    if icon == "play" : Path { width: size * 0.34; height: size * 0.4; x: (parent.width - self.width) / 2 + size * 0.04; y: (parent.height - self.height) / 2;
+        commands: "M 0 0 L 10 6 L 0 12 Z"; fill: fg; }
+    if icon == "pause" : Path { width: size * 0.32; height: size * 0.38; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        commands: "M 0 0 L 3.5 0 L 3.5 12 L 0 12 Z M 6.5 0 L 10 0 L 10 12 L 6.5 12 Z"; fill: fg; }
+    if icon == "back" : Path { width: size * 0.36; height: size * 0.34; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        commands: "M 12 6 L 1 6 M 6 0.5 L 0.5 6 L 6 11.5"; stroke: fg; stroke-width: 2.2px; }
+    rta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
 }
 
 export component AppWindow inherits Window {
@@ -195,6 +329,15 @@ export component AppWindow inherits Window {
     callback select-category(int);
     callback open-item(int);
     callback request-images(int, int);
+    callback toggle-fav(int);
+
+    // ---- home
+    in property <[ItemData]> continue-items;
+    in property <[ItemData]> fav-items;
+    callback go-home();
+    callback home-open(int, int);
+    callback home-unfav(int);
+    callback home-forget(int);
     callback search-changed(string);
     callback select-season(int);
     callback close-series();
@@ -209,6 +352,12 @@ export component AppWindow inherits Window {
 
     // ---- player
     in property <string> now-playing;
+    in property <string> now-sub;
+    in property <string> pos-text;
+    in property <string> dur-text;
+    in property <bool> has-next;
+    in property <bool> ended;
+    callback next-episode();
     in property <bool> paused;
     in property <bool> is-live;
     in-out property <float> position;
@@ -268,7 +417,7 @@ export component AppWindow inherits Window {
     }
 
     // ======================================================== BROWSE / SETTINGS
-    if root.screen == "browse" || root.screen == "settings" : HorizontalLayout {
+    if root.screen == "browse" || root.screen == "settings" || root.screen == "home" : HorizontalLayout {
         // ---------------- sidebar
         Rectangle {
             width: 232px;
@@ -283,6 +432,7 @@ export component AppWindow inherits Window {
                     Text { text: "FerroTV"; color: Theme.text; font-size: 18px; font-weight: 800; vertical-alignment: center; }
                 }
                 Rectangle { height: 14px; }
+                NavItem { label: "Home"; active: root.screen == "home"; clicked => { root.go-home(); } }
                 NavItem { label: "Live TV"; active: root.screen == "browse" && root.tab == "live"; clicked => { root.select-tab("live"); } }
                 NavItem { label: "Movies"; active: root.screen == "browse" && root.tab == "movies"; clicked => { root.select-tab("movies"); } }
                 NavItem { label: "Series"; active: root.screen == "browse" && root.tab == "series"; clicked => { root.select-tab("series"); } }
@@ -362,13 +512,56 @@ export component AppWindow inherits Window {
                             visible: first + c < root.items.length;
                             data: root.items[first + c];
                             mode: grid.mode;
+                            action: grid.episodes ? "none" : "fav";
                             clicked => { root.open-item(first + c); }
+                            action-clicked => { root.toggle-fav(first + c); }
                         }
                     }
                 }
                 if root.items.length == 0 && !root.busy : Text {
                     text: root.search != "" ? "Nothing matches your search." : "This category is empty.";
                     color: Theme.dim; font-size: 14px; horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+        }
+
+        // ---------------- home
+        if root.screen == "home" : ScrollView {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                padding: 28px; padding-top: 26px; spacing: 10px; alignment: start;
+                HorizontalLayout { spacing: 10px;
+                    VerticalLayout { horizontal-stretch: 1; spacing: 2px;
+                        Text { text: "Home"; color: Theme.text; font-size: 26px; font-weight: 800; }
+                        HorizontalLayout { spacing: 8px; height: 20px;
+                            Text { text: root.status != "" ? root.status : "Pick up where you left off"; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                            if root.busy : Spinner { indeterminate: true; width: 16px; height: 16px; y: 2px; }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                }
+                if root.continue-items.length > 0 : VerticalLayout { spacing: 6px; padding-top: 14px;
+                    Text { text: "Continue watching"; color: Theme.text; font-size: 18px; font-weight: 700; }
+                    Shelf { items: root.continue-items; action: "remove"; open(i) => { root.home-open(0, i); } act(i) => { root.home-forget(i); } }
+                }
+                if root.fav-items.length > 0 : VerticalLayout { spacing: 6px; padding-top: 10px;
+                    Text { text: "Favourites"; color: Theme.text; font-size: 18px; font-weight: 700; }
+                    Shelf { items: root.fav-items; action: "fav"; open(i) => { root.home-open(1, i); } act(i) => { root.home-unfav(i); } }
+                }
+                if root.continue-items.length == 0 && root.fav-items.length == 0 : Rectangle {
+                    height: 190px; border-radius: 16px;
+                    background: @linear-gradient(120deg, #241a16 0%, Theme.panel 60%);
+                    border-width: 1px; border-color: Theme.line;
+                    VerticalLayout { padding: 26px; spacing: 10px; alignment: center;
+                        Text { text: "Nothing here yet"; color: Theme.text; font-size: 20px; font-weight: 800; }
+                        Text { text: "Movies and series you start watching show up here so you can continue later. Hover a poster and click the star to add it to your favourites.";
+                               color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+                        HorizontalLayout { spacing: 10px; alignment: start; padding-top: 6px;
+                            IconButton { label: "Browse movies"; primary: true; clicked => { root.select-tab("movies"); } }
+                            IconButton { label: "Browse series"; clicked => { root.select-tab("series"); } }
+                            IconButton { label: "Live TV"; clicked => { root.select-tab("live"); } }
+                        }
+                    }
                 }
             }
         }
@@ -452,41 +645,60 @@ export component AppWindow inherits Window {
 
         // top bar
         if root.controls-visible : Rectangle {
-            y: 0; height: 64px;
-            background: @linear-gradient(180deg, #000000cc 0%, #00000000 100%);
-            HorizontalLayout { padding: 14px; spacing: 12px;
-                IconButton { label: "← Back"; width: 90px; clicked => { root.stop-playback(); } }
-                Text { text: root.now-playing; color: white; font-size: 17px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            y: 0; height: 96px;
+            background: @linear-gradient(180deg, #000000d0 0%, #00000000 100%);
+            HorizontalLayout { padding: 18px; padding-bottom: 30px; spacing: 14px;
+                RoundButton { icon: "back"; size: 44px; clicked => { root.stop-playback(); } }
+                VerticalLayout { alignment: center; spacing: 2px; horizontal-stretch: 1;
+                    Text { text: root.now-playing; color: white; font-size: 19px; font-weight: 700; overflow: elide; }
+                    if root.now-sub != "" : Text { text: root.now-sub; color: #ffffffb0; font-size: 13px; overflow: elide; }
+                }
+                if root.is-live : Rectangle { y: 12px; width: 52px; height: 24px; border-radius: 6px; background: Theme.danger;
+                    Text { text: "LIVE"; color: white; font-size: 12px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
+            }
+        }
+
+        // episode finished: offer the next one
+        if root.ended && root.has-next : Rectangle {
+            width: 340px; height: 150px; border-radius: 16px;
+            background: #0b0e14ee; border-width: 1px; border-color: Theme.line;
+            TouchArea { }
+            VerticalLayout { padding: 22px; spacing: 14px; alignment: center;
+                Text { text: "Episode finished"; color: Theme.text; font-size: 18px; font-weight: 800; horizontal-alignment: center; }
+                HorizontalLayout { spacing: 10px; alignment: center;
+                    IconButton { label: "Play next episode"; primary: true; clicked => { root.next-episode(); } }
+                    IconButton { label: "Back"; clicked => { root.stop-playback(); } }
+                }
             }
         }
 
         // bottom bar
         if root.controls-visible : Rectangle {
-            y: parent.height - 92px; height: 92px;
-            background: @linear-gradient(0deg, #000000dd 0%, #00000000 100%);
-            VerticalLayout { padding-left: 18px; padding-right: 18px; padding-bottom: 12px; spacing: 4px; alignment: end;
-                if !root.is-live : Slider {
-                    minimum: 0; maximum: max(root.duration, 1);
-                    value: root.position;
-                    released(v) => { root.seek-to(v); }
+            y: parent.height - 136px; height: 136px;
+            background: @linear-gradient(0deg, #000000e6 0%, #00000000 100%);
+            VerticalLayout { padding-left: 24px; padding-right: 24px; padding-bottom: 18px; spacing: 10px; alignment: end;
+                if !root.is-live : HorizontalLayout { spacing: 14px;
+                    Text { text: root.pos-text; color: #ffffffd0; font-size: 12px; vertical-alignment: center; min-width: 52px; }
+                    SeekBar { horizontal-stretch: 1; value: root.position; maximum: root.duration; seek(v) => { root.seek-to(v); } }
+                    Text { text: root.dur-text; color: #ffffff90; font-size: 12px; vertical-alignment: center; min-width: 52px; horizontal-alignment: right; }
                 }
                 HorizontalLayout { spacing: 10px;
-                    IconButton { label: root.paused ? "Play" : "Pause"; width: 90px; clicked => { root.toggle-pause(); } }
-                    if !root.is-live : IconButton { label: "−10s"; width: 60px; clicked => { root.seek-rel(-10); } }
-                    if !root.is-live : IconButton { label: "+30s"; width: 60px; clicked => { root.seek-rel(30); } }
-                    Text { text: root.time-text; color: #dddddd; font-size: 13px; vertical-alignment: center; }
+                    if !root.is-live : IconButton { y: 8px; label: "-10s"; width: 58px; clicked => { root.seek-rel(-10); } }
+                    RoundButton { icon: root.paused ? "play" : "pause"; primary: true; size: 52px; clicked => { root.toggle-pause(); } }
+                    if !root.is-live : IconButton { y: 8px; label: "+30s"; width: 58px; clicked => { root.seek-rel(30); } }
                     Rectangle { horizontal-stretch: 1; }
-                    Text { text: root.active-sub; color: Theme.accent; font-size: 12px; vertical-alignment: center; overflow: elide; max-width: 320px; }
-                    IconButton { label: "Subtitles"; primary: root.subs-open; width: 100px; clicked => { root.subs-open = !root.subs-open; } }
-                    IconButton { label: "Fullscreen"; width: 100px; clicked => { root.toggle-fullscreen(); } }
+                    if root.active-sub != "" : Text { text: root.active-sub; color: Theme.accent; font-size: 12px; vertical-alignment: center; overflow: elide; max-width: 300px; }
+                    if root.has-next : IconButton { y: 8px; label: "Next episode"; clicked => { root.next-episode(); } }
+                    IconButton { y: 8px; label: "Subtitles"; primary: root.subs-open; clicked => { root.subs-open = !root.subs-open; } }
+                    IconButton { y: 8px; label: "Fullscreen"; clicked => { root.toggle-fullscreen(); } }
                 }
             }
         }
 
         // subtitle panel
         if root.subs-open : Rectangle {
-            x: parent.width - self.width - 16px; y: 72px;
-            width: min(460px, parent.width - 32px); height: parent.height - 72px - 104px;
+            x: parent.width - self.width - 18px; y: 90px;
+            width: min(460px, parent.width - 36px); height: parent.height - 90px - 146px;
             background: #0b0f17ee; border-radius: 14px; border-width: 1px; border-color: Theme.line;
             TouchArea { } // swallow clicks so they don't toggle the controls
             VerticalLayout { padding: 16px; spacing: 10px;

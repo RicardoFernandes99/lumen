@@ -162,6 +162,10 @@ impl Mpv {
             m.set_option("osc", "no");
             m.set_option("sub-auto", "no");
             m.set_option("sub-codepage", "auto");
+            // embedded subtitle tracks: only auto-select ones in the user's languages
+            // (slang is set per file from the config); never fall back to a "default" track
+            m.set_option("subs-fallback", "no");
+            m.set_option("subs-fallback-forced", "no");
             // debug: extra options, e.g. FERRO_MPV_OPTS="vf=format=nv12;gpu-debug=yes"
             if let Ok(extra) = std::env::var("FERRO_MPV_OPTS") {
                 for kv in extra.split(';').filter(|s| !s.is_empty()) {

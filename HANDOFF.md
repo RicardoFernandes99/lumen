@@ -97,7 +97,7 @@ Env vars: `FERRO_MPV_LOG=<file>` (verbose mpv log), `FERRO_HWDEC=<mode>` (defaul
 3. Test with the **real IPTV account**: big category lists (thousands of items), live `.ts` streams,
    series with odd episode JSON.
 4. ~~Posters~~ ✅ 2026-12-02: new UI (sidebar + poster grid, channel-logo tiles, episode rows, orange accent).
-   Titles shown without provider tags (`xtream::display_name`), ratings rounded. Still to do: favourites, resume position.
+   Titles shown without provider tags (`xtream::display_name`), ratings rounded. Favourites, resume and Home ✅ (see below).
    Mock server now serves 40+ filler titles with generated artwork.
 5. Optional: OpenSubtitles username/password (higher download quota), audio track picker.
 6. Packaging: `.\build.ps1 -Release` → `target\release\ferrotv.exe` + `libmpv-2.dll` (release build
@@ -113,3 +113,16 @@ Env vars: `FERRO_MPV_LOG=<file>` (verbose mpv log), `FERRO_HWDEC=<mode>` (defaul
   Sideload via TV developer mode for personal use.
 - ⇒ Keep platform-independent logic (Xtream, subtitles, config) free of UI/mpv code; consider moving it
   into a `ferrotv-core` crate.
+
+## Home, history, favourites (2026-12-02)
+
+- `src/library.rs` → `%APPDATA%errotv\library.json`: history (one entry per movie, one per series = last episode),
+  favourites. Position saved every 5 s while playing (disk every 30 s and on stop).
+- Resume: mpv `start` property is set before `loadfile` when ≥60 s watched and not finished (≥93% or <2 min left).
+- Home screen (default after sign-in): "Continue watching" (movies unfinished; series → resume or "Up next" = next
+  episode, fetched via `get_series_info`), "Favourites" (star on posters/channel tiles). ✕ on a continue card hides it.
+- Player: drawn icons (back/play/pause), custom SeekBar (drag to scrub), "Next episode" button + end-of-episode card.
+- Embedded subtitle tracks only auto-select in the user's languages (`slang` from config, `subs-fallback=no`) —
+  a stream with a default Arabic track was showing it.
+- Episode names cleaned (`xtream::episode_title`), "OSN+ -" style tags stripped.
+- UI test helper used during development: PowerShell SendInput clicks + window screenshots (not in repo).

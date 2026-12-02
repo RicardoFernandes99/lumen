@@ -223,7 +223,7 @@ impl Client {
                 }
                 let item = Item {
                     id: s(e, "id"),
-                    name: s(e, "title"),
+                    name: episode_title(&s(e, "title"), season, epn),
                     ext,
                     kind: Kind::Episode,
                     detail: format!("S{season:02}E{epn:02}"),
@@ -278,9 +278,20 @@ fn now() -> i64 {
 /// Strip provider tags like "4K-NF - ", "NF - ", "EN - ", "PT | " from movie/series names.
 pub fn display_name(raw: &str) -> String {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let re = RE.get_or_init(|| regex::Regex::new(r"^\s*(?:[A-Z0-9]{1,5}(?:[-+][A-Z0-9]{1,5})*\s*[-|:]\s*)+").unwrap());
+    let re = RE.get_or_init(|| regex::Regex::new(r"^\s*(?:[A-Z0-9]{1,5}\+?(?:-[A-Z0-9]{1,5}\+?)*\s*[-|:]\s*)+").unwrap());
     let out = re.replace(raw, "").trim().to_string();
     if out.is_empty() { raw.trim().to_string() } else { out }
+}
+
+/// "4K-OSN+ - Show (2021) (US) - S01E01 - Hello It's Me" -> "Hello It's Me"
+pub fn episode_title(raw: &str, season: i32, ep: i32) -> String {
+    let tag = format!("S{season:02}E{ep:02}");
+    let up = raw.to_uppercase();
+    if let Some(i) = up.rfind(&tag) {
+        let rest = raw[i + tag.len()..].trim_start_matches(|c: char| c == ' ' || c == '-' || c == ':' || c == '|').trim();
+        return rest.to_string();
+    }
+    display_name(raw)
 }
 
 #[cfg(test)]
@@ -293,5 +304,10 @@ mod tests {
         assert_eq!(d("EN - Dexter: Resurrection (2025) (US)"), "Dexter: Resurrection (2025) (US)");
         assert_eq!(d("The Hunchback, Soul of Paris"), "The Hunchback, Soul of Paris");
         assert_eq!(d("M3GAN 2.0 (2025)"), "M3GAN 2.0 (2025)");
+        assert_eq!(d("OSN+ - And Just Like That... (2021) (US)"), "And Just Like That... (2021) (US)");
+        assert_eq!(d("4K-OSN+ - And Just Like That... (2021)"), "And Just Like That... (2021)");
+        assert_eq!(super::episode_title("4K-OSN+ - And Just Like That... (2021) (US) - S01E01 - Hello It's Me", 1, 1), "Hello It's Me");
+        assert_eq!(super::episode_title("Pilot", 1, 1), "Pilot");
+        assert_eq!(super::episode_title("Show - S01E02", 1, 2), "");
     }
 }
