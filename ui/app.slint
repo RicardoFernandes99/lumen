@@ -389,6 +389,80 @@ component PillButton inherits Rectangle {
     pba := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
 }
 
+// ---------------- settings building blocks
+component Toggle inherits Rectangle {
+    in property <bool> on;
+    callback toggled;
+    width: 46px; height: 26px; border-radius: 13px;
+    background: on ? #f3f4f6 : #ffffff1f;
+    Rectangle { x: on ? 23px : 3px; y: 3px; width: 20px; height: 20px; border-radius: 10px; background: on ? #0b0e14 : #ffffffd0; animate x { duration: 120ms; } }
+    TouchArea { clicked => { root.toggled(); } mouse-cursor: pointer; }
+}
+
+component Seg inherits Rectangle {
+    in property <[string]> labels;
+    in property <int> selected;
+    callback pick(int);
+    height: 34px;
+    width: segl.preferred-width;
+    border-radius: 17px; background: #ffffff0a; border-width: 1px; border-color: #ffffff12;
+    segl := HorizontalLayout { padding: 3px; spacing: 2px;
+        for l[i] in root.labels : Rectangle {
+            width: st.preferred-width + 26px; border-radius: 14px;
+            background: i == root.selected ? #f3f4f6 : (sa.has-hover ? #ffffff14 : transparent);
+            st := Text { text: l; color: i == root.selected ? #0b0e14 : #c8cdd6; font-size: 12px; font-weight: i == root.selected ? 800 : 500;
+                         horizontal-alignment: center; vertical-alignment: center; }
+            sa := TouchArea { clicked => { root.pick(i); } mouse-cursor: pointer; }
+        }
+    }
+}
+
+component SetRow inherits Rectangle {
+    in property <string> label;
+    in property <string> desc;
+    in property <bool> last;
+    min-height: 60px;
+    HorizontalLayout {
+        padding-left: 18px; padding-right: 16px; padding-top: 10px; padding-bottom: 10px; spacing: 16px;
+        VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 2px;
+            Text { text: root.label; color: white; font-size: 14px; font-weight: 600; }
+            if root.desc != "" : Text { text: root.desc; color: #8a93a4; font-size: 12px; wrap: word-wrap; }
+        }
+        VerticalLayout { alignment: center;
+            HorizontalLayout { alignment: end; spacing: 8px; @children }
+        }
+    }
+    if !root.last : Rectangle { x: 18px; y: parent.height - 1px; width: parent.width - 36px; height: 1px; background: #ffffff0e; }
+}
+
+component SetCard inherits Rectangle {
+    border-radius: 16px; background: #ffffff07; border-width: 1px; border-color: #ffffff10;
+    height: scl.preferred-height;
+    scl := VerticalLayout { @children }
+}
+
+component GroupTitle inherits Text {
+    color: #7f889a; font-size: 11px; font-weight: 800; letter-spacing: 1.4px;
+}
+
+component SetIcon inherits Rectangle {
+    in property <string> icon;
+    in property <color> tint;
+    in property <length> size: 30px;
+    width: size; height: size; border-radius: size * 0.28;
+    background: @linear-gradient(140deg, tint 0%, tint.darker(0.35) 100%);
+    Path {
+        width: root.size * 0.52; height: root.size * 0.52; x: root.size * 0.24; y: root.size * 0.24;
+        stroke: white; stroke-width: root.size > 40px ? 2px : 1.5px; fill: transparent;
+        commands: icon == "general" ? "M 2 10 L 12 2 L 22 10 M 5 8 L 5 22 L 19 22 L 19 8"
+                : icon == "player" ? "M 6 3 L 20 12 L 6 21 Z"
+                : icon == "video" ? "M 2 6 L 16 6 L 16 18 L 2 18 Z M 16 10 L 22 6 L 22 18 L 16 14"
+                : icon == "subtitles" ? "M 2 4 L 22 4 L 22 20 L 2 20 Z M 6 12 L 11 12 M 13 12 L 18 12 M 6 16 L 15 16"
+                : icon == "account" ? "M 12 3 A 4.5 4.5 0 1 0 12 12 A 4.5 4.5 0 1 0 12 3 M 3 22 Q 12 12 21 22"
+                : "M 12 2 A 10 10 0 1 0 12 22 A 10 10 0 1 0 12 2 M 12 10 L 12 17 M 12 6.5 L 12 7.5";
+    }
+}
+
 // Section heading for home rows.
 component RowTitle inherits Text {
     color: Theme.text; font-size: 19px; font-weight: 800;
@@ -597,6 +671,21 @@ export component AppWindow inherits Window {
     callback set-audio-lang(string);
     callback clear-cache();
     callback open-settings();
+    in-out property <string> settings-section: "general";
+    in property <string> pref-start: "home";
+    in property <bool> pref-awake;
+    in property <bool> pref-autonext;
+    in property <bool> pref-deint;
+    in property <bool> pref-subs-default;
+    in property <string> pref-sub-color: "#FFFFFF";
+    in property <color> pref-sub-rgb: #FFFFFF;
+    in property <bool> pref-sub-box;
+    in property <int> pref-sub-pos: 100;
+    in property <bool> pref-autosearch;
+    in property <string> update-status;
+    callback set-pref(string, string);
+    callback open-url(string);
+    callback check-updates();
 
     // ---- player
     in property <string> now-playing;
@@ -740,9 +829,9 @@ export component AppWindow inherits Window {
                         background: root.screen == "settings" ? #f3f4f6 : (sta2.has-hover ? #ffffff1c : #ffffff0d);
                         border-width: 1px; border-color: #ffffff14;
                         Path {
-                            x: 13px; y: 13px; width: 20px; height: 20px; fill: transparent; stroke-width: 1.6px;
+                            x: 12px; y: 12px; width: 22px; height: 22px; fill: transparent; stroke-width: 1.5px;
                             stroke: root.screen == "settings" ? #0b0e14 : #d0d5de;
-                            commands: "M 12 8.5 A 3.5 3.5 0 1 0 12 15.5 A 3.5 3.5 0 1 0 12 8.5 M 12 2 L 12 5 M 12 19 L 12 22 M 2 12 L 5 12 M 19 12 L 22 12 M 4.9 4.9 L 7 7 M 17 17 L 19.1 19.1 M 4.9 19.1 L 7 17 M 17 7 L 19.1 4.9 M 12 5 A 7 7 0 1 0 12 19 A 7 7 0 1 0 12 5";
+                            commands: "M 20.07 9.68 L 22.80 9.90 L 22.80 14.10 L 20.07 14.32 L 19.35 16.07 L 21.12 18.15 L 18.15 21.12 L 16.07 19.35 L 14.32 20.07 L 14.10 22.80 L 9.90 22.80 L 9.68 20.07 L 7.93 19.35 L 5.85 21.12 L 2.88 18.15 L 4.65 16.07 L 3.93 14.32 L 1.20 14.10 L 1.20 9.90 L 3.93 9.68 L 4.65 7.93 L 2.88 5.85 L 5.85 2.88 L 7.93 4.65 L 9.68 3.93 L 9.90 1.20 L 14.10 1.20 L 14.32 3.93 L 16.07 4.65 L 18.15 2.88 L 21.12 5.85 L 19.35 7.93 Z M 15.6 12 A 3.6 3.6 0 1 0 8.4 12 A 3.6 3.6 0 1 0 15.6 12 Z";
                         }
                         sta2 := TouchArea { clicked => { if root.screen == "settings" { root.go-home(); } else { root.open-settings(); } } mouse-cursor: pointer; }
                     }
@@ -1196,122 +1285,202 @@ export component AppWindow inherits Window {
                 }
             }
 
-        // ---------------- settings
-            if root.screen == "settings" : ScrollView {
+        // ---------------- settings: sections on the left, rows on the right
+            if root.screen == "settings" : HorizontalLayout {
                 vertical-stretch: 1;
                 VerticalLayout {
-                    padding-left: 40px; padding-right: 40px; padding-top: 10px; padding-bottom: 40px; spacing: 18px; alignment: start;
-                    HorizontalLayout { spacing: 12px;
-                        Text { text: "Settings"; color: white; font-size: 28px; font-weight: 800; horizontal-stretch: 1; }
-                        if root.status != "" : Text { text: root.status; color: #9fd8b0; font-size: 13px; vertical-alignment: center; }
-                    }
-
-                    // account
-                    Rectangle {
-                        border-radius: 18px; background: #ffffff08; border-width: 1px; border-color: #ffffff12;
-                        height: acc.preferred-height;
-                        acc := HorizontalLayout { padding: 22px; spacing: 16px;
-                            Rectangle { width: 48px; height: 48px; border-radius: 24px; background: #ffffff14;
-                                Text { text: root.acc-user != "" ? "@" : "?"; color: white; font-size: 18px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
-                            VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 3px;
-                                Text { text: "Account"; color: Theme.dim; font-size: 11px; font-weight: 700; letter-spacing: 1.2px; }
-                                Text { text: root.acc-user; color: white; font-size: 16px; font-weight: 700; }
-                                Text { text: "Signed in to " + root.acc-server; color: Theme.dim; font-size: 12px; }
-                            }
-                            PillButton { y: 4px; label: "Sign out"; clicked => { root.logout(); } }
+                    width: 270px; padding-left: 24px; padding-right: 10px; padding-top: 10px; spacing: 4px; alignment: start;
+                    Text { text: "Settings"; color: white; font-size: 28px; font-weight: 800; height: 52px; }
+                    for sec in [
+                        { id: "general", t: "General", c: #4f7fe0 },
+                        { id: "player", t: "Player", c: #d0507f },
+                        { id: "video", t: "Video", c: #2a9d8f },
+                        { id: "subtitles", t: "Subtitles", c: #d8a12a },
+                        { id: "account", t: "Account", c: #7a5bd0 },
+                        { id: "data", t: "Data & about", c: #6b7280 },
+                    ] : Rectangle {
+                        height: 46px; border-radius: 12px;
+                        background: root.settings-section == sec.id ? #ffffff14 : (nva.has-hover ? #ffffff0a : transparent);
+                        HorizontalLayout { padding-left: 8px; spacing: 12px;
+                            SetIcon { y: 8px; icon: sec.id; tint: sec.c; }
+                            Text { text: sec.t; color: root.settings-section == sec.id ? white : #c3c9d4; font-size: 14px;
+                                   font-weight: root.settings-section == sec.id ? 700 : 500; vertical-alignment: center; }
                         }
+                        nva := TouchArea { clicked => { root.settings-section = sec.id; } mouse-cursor: pointer; }
                     }
+                }
+                ScrollView {
+                    horizontal-stretch: 1;
+                    VerticalLayout {
+                        padding-left: 20px; padding-right: 40px; padding-top: 14px; padding-bottom: 40px; spacing: 12px; alignment: start;
+                        // header
+                        HorizontalLayout { spacing: 16px; height: 64px;
+                            SetIcon { y: 4px; size: 56px;
+                                icon: root.settings-section;
+                                tint: root.settings-section == "general" ? #4f7fe0 : root.settings-section == "player" ? #d0507f
+                                    : root.settings-section == "video" ? #2a9d8f : root.settings-section == "subtitles" ? #d8a12a
+                                    : root.settings-section == "account" ? #7a5bd0 : #6b7280; }
+                            VerticalLayout { alignment: center; spacing: 2px;
+                                Text { color: white; font-size: 26px; font-weight: 800;
+                                    text: root.settings-section == "general" ? "General" : root.settings-section == "player" ? "Player"
+                                        : root.settings-section == "video" ? "Video" : root.settings-section == "subtitles" ? "Subtitles"
+                                        : root.settings-section == "account" ? "Account" : "Data & about"; }
+                                Text { color: #8a93a4; font-size: 13px;
+                                    text: root.settings-section == "general" ? "Start page and system behaviour"
+                                        : root.settings-section == "player" ? "Playback, episodes and audio"
+                                        : root.settings-section == "video" ? "Decoding and picture"
+                                        : root.settings-section == "subtitles" ? "Languages, how subtitles look and online search"
+                                        : root.settings-section == "account" ? "Your IPTV provider"
+                                        : "Storage, version and updates"; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            if root.status != "" : Text { text: root.status; color: #9fd8b0; font-size: 13px; vertical-alignment: center; }
+                        }
 
-                    // subtitles
-                    Rectangle {
-                        border-radius: 18px; background: #ffffff08; border-width: 1px; border-color: #ffffff12;
-                        height: subcol.preferred-height;
-                        subcol := VerticalLayout { padding: 22px; spacing: 14px;
-                            Text { text: "Subtitles"; color: white; font-size: 18px; font-weight: 800; }
-                            Text { text: "Built-in subtitles in these languages turn on by themselves; online search uses the same order. Click to turn a language on or off."; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
-                            lang-flow := Rectangle {
-                                height: Math.ceil(root.langs.length / 4) * 44px;
-                                for l[i] in root.langs : Rectangle {
-                                    x: mod(i, 4) * (lang-flow.width / 4);
-                                    y: floor(i / 4) * 44px;
-                                    width: lang-flow.width / 4 - 8px; height: 36px; border-radius: 18px;
-                                    background: l.order > 0 ? #f3f4f6 : (lta.has-hover ? #ffffff1c : #ffffff0d);
-                                    border-width: 1px; border-color: #ffffff18;
-                                    HorizontalLayout { padding-left: 8px; padding-right: 12px; spacing: 8px; alignment: center;
-                                        if l.order > 0 : Rectangle { y: 8px; width: 20px; height: 20px; border-radius: 10px; background: #0b0e14;
-                                            Text { text: l.order; color: white; font-size: 11px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
-                                        Text { text: l.name; color: l.order > 0 ? #0b0e14 : #d0d5de; font-size: 12px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                        // ===== General
+                        if root.settings-section == "general" : VerticalLayout { spacing: 10px;
+                            GroupTitle { text: "STARTUP"; }
+                            SetCard {
+                                SetRow { label: "Open on"; desc: "The page shown when the app starts";
+                                    Seg { labels: ["Home", "Live TV", "Movies", "Series", "My list"];
+                                          selected: root.pref-start == "live" ? 1 : root.pref-start == "movies" ? 2 : root.pref-start == "series" ? 3 : root.pref-start == "mylist" ? 4 : 0;
+                                          pick(i) => { root.set-pref("start", i == 1 ? "live" : i == 2 ? "movies" : i == 3 ? "series" : i == 4 ? "mylist" : "home"); } } }
+                                SetRow { last: true; label: "Keep the screen awake while playing"; desc: "No screen saver or sleep during a film or match";
+                                    Toggle { on: root.pref-awake; toggled => { root.set-pref("awake", root.pref-awake ? "0" : "1"); } } }
+                            }
+                        }
+
+                        // ===== Player
+                        if root.settings-section == "player" : VerticalLayout { spacing: 10px;
+                            GroupTitle { text: "EPISODES"; }
+                            SetCard {
+                                SetRow { last: true; label: "Play the next episode automatically"; desc: "Starts 3 seconds after an episode ends";
+                                    Toggle { on: root.pref-autonext; toggled => { root.set-pref("autonext", root.pref-autonext ? "0" : "1"); } } }
+                            }
+                            GroupTitle { text: "AUDIO"; }
+                            SetCard {
+                                SetRow { last: true; label: "Preferred audio language"; desc: "Used when a film or channel has several audio tracks";
+                                    Seg { labels: ["Stream default", "Português", "English", "Español", "Français"];
+                                          selected: root.pref-audio == "pt-PT" ? 1 : root.pref-audio == "en" ? 2 : root.pref-audio == "es" ? 3 : root.pref-audio == "fr" ? 4 : 0;
+                                          pick(i) => { root.set-pref("audio", i == 1 ? "pt-PT" : i == 2 ? "en" : i == 3 ? "es" : i == 4 ? "fr" : ""); } } }
+                            }
+                        }
+
+                        // ===== Video
+                        if root.settings-section == "video" : VerticalLayout { spacing: 10px;
+                            GroupTitle { text: "DECODING"; }
+                            SetCard {
+                                SetRow { label: "Hardware decoder"; desc: "GPU helps with 4K / HEVC. On normal 1080p the CPU is usually lighter. Switch to CPU if the picture glitches.";
+                                    Seg { labels: ["CPU", "GPU"]; selected: root.pref-hwdec ? 1 : 0; pick(i) => { root.set-pref("hwdec", i == 1 ? "1" : "0"); } } }
+                                SetRow { last: true; label: "Deinterlace live TV"; desc: "For 1080i / 576i channels (only applied when the stream is interlaced)";
+                                    Toggle { on: root.pref-deint; toggled => { root.set-pref("deint", root.pref-deint ? "0" : "1"); } } }
+                            }
+                        }
+
+                        // ===== Subtitles
+                        if root.settings-section == "subtitles" : VerticalLayout { spacing: 10px;
+                            GroupTitle { text: "LANGUAGE"; }
+                            SetCard {
+                                SetRow { label: "Show subtitles by default"; desc: "Built-in subtitles in your languages turn on by themselves";
+                                    Toggle { on: root.pref-subs-default; toggled => { root.set-pref("subs-default", root.pref-subs-default ? "0" : "1"); } } }
+                                VerticalLayout { padding-left: 18px; padding-right: 18px; padding-top: 12px; padding-bottom: 16px; spacing: 8px;
+                                    Text { text: "Subtitle languages"; color: white; font-size: 14px; font-weight: 600; }
+                                    Text { text: "1 = first choice, used first for built-in tracks and online search"; color: #8a93a4; font-size: 12px; }
+                                    lflow := Rectangle {
+                                        height: Math.ceil(root.langs.length / 5) * 42px;
+                                        for l[i] in root.langs : Rectangle {
+                                            x: mod(i, 5) * (lflow.width / 5); y: floor(i / 5) * 42px;
+                                            width: lflow.width / 5 - 8px; height: 34px; border-radius: 17px;
+                                            background: l.order > 0 ? #f3f4f6 : (lca2.has-hover ? #ffffff1c : #ffffff0b);
+                                            border-width: 1px; border-color: #ffffff14;
+                                            HorizontalLayout { padding-left: 8px; padding-right: 10px; spacing: 6px; alignment: center;
+                                                if l.order > 0 : Rectangle { y: 7px; width: 20px; height: 20px; border-radius: 10px; background: #0b0e14;
+                                                    Text { text: l.order; color: white; font-size: 11px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
+                                                Text { text: l.name; color: l.order > 0 ? #0b0e14 : #d0d5de; font-size: 12px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                                            }
+                                            lca2 := TouchArea { clicked => { root.toggle-lang(i); root.save-settings(); } mouse-cursor: pointer; }
+                                        }
                                     }
-                                    lta := TouchArea { clicked => { root.toggle-lang(i); root.save-settings(); } mouse-cursor: pointer; }
                                 }
                             }
-                            HorizontalLayout { spacing: 14px; height: 30px;
-                                Text { text: "Subtitle size"; color: #d0d5de; font-size: 13px; vertical-alignment: center; width: 120px; }
-                                SeekBar { y: 5px; width: 260px; value: root.pref-sub-scale * 100 - 50; maximum: 150; seek(v) => { root.set-sub-scale((v + 50) / 100); } }
-                                Text { text: round(root.pref-sub-scale * 100) + "%"; color: white; font-size: 13px; font-weight: 700; vertical-alignment: center; }
-                            }
-                            Text { text: "Online subtitle sites (free keys: opensubtitles.com → Profile → API consumers, subdl.com → Panel → API)"; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
-                            HorizontalLayout { spacing: 12px;
-                                Field { horizontal-stretch: 1; label: "OPENSUBTITLES API KEY"; value <=> root.os-key; input-type: InputType.password; }
-                                Field { horizontal-stretch: 1; label: "SUBDL API KEY"; value <=> root.subdl-key; input-type: InputType.password; }
-                            }
-                            HorizontalLayout { alignment: start; PillButton { height: 40px; label: "Save keys"; primary: true; clicked => { root.save-settings(); } } }
-                        }
-                    }
-
-                    // playback
-                    Rectangle {
-                        border-radius: 18px; background: #ffffff08; border-width: 1px; border-color: #ffffff12;
-                        height: playcol.preferred-height;
-                        playcol := VerticalLayout { padding: 22px; spacing: 16px;
-                            Text { text: "Playback"; color: white; font-size: 18px; font-weight: 800; }
-                            HorizontalLayout { spacing: 14px;
-                                VerticalLayout { horizontal-stretch: 1; spacing: 3px;
-                                    Text { text: "Hardware decoding"; color: white; font-size: 14px; font-weight: 700; }
-                                    Text { text: "Decodes video on the graphics card. Helps with 4K / HEVC streams; on normal 1080p it can use more CPU than software decoding."; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
-                                }
+                            GroupTitle { text: "STYLE"; }
+                            SetCard {
+                                // live preview
                                 Rectangle {
-                                    y: 6px; width: 50px; height: 28px; border-radius: 14px;
-                                    background: root.pref-hwdec ? #f3f4f6 : #ffffff1c;
-                                    Rectangle { x: root.pref-hwdec ? 25px : 3px; y: 3px; width: 22px; height: 22px; border-radius: 11px;
-                                        background: root.pref-hwdec ? #0b0e14 : white; animate x { duration: 120ms; } }
-                                    TouchArea { clicked => { root.toggle-hwdec(); } mouse-cursor: pointer; }
-                                }
-                            }
-                            VerticalLayout { spacing: 8px;
-                                Text { text: "Preferred audio language"; color: white; font-size: 14px; font-weight: 700; }
-                                HorizontalLayout { spacing: 8px; alignment: start; height: 34px;
-                                    for a in [{ c: "", t: "Stream default" }, { c: "pt-PT", t: "Português" }, { c: "en", t: "English" }, { c: "es", t: "Español" }, { c: "fr", t: "Français" }, { c: "de", t: "Deutsch" }] : Rectangle {
-                                        width: at.preferred-width + 30px; border-radius: 17px;
-                                        background: root.pref-audio == a.c ? #f3f4f6 : (aa.has-hover ? #ffffff1c : #ffffff0d);
-                                        border-width: 1px; border-color: #ffffff18;
-                                        at := Text { text: a.t; color: root.pref-audio == a.c ? #0b0e14 : #d0d5de; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                                        aa := TouchArea { clicked => { root.set-audio-lang(a.c); } mouse-cursor: pointer; }
+                                    height: 150px;
+                                    Rectangle { x: 16px; y: 16px; width: parent.width - 32px; height: parent.height - 24px; border-radius: 12px; clip: true;
+                                        background: @linear-gradient(90deg, #2c3e57 0%, #5a4a3e 60%, #7a5338 100%);
+                                        Rectangle {
+                                            width: pv.preferred-width + (root.pref-sub-box ? 20px : 0px); height: pv.preferred-height + (root.pref-sub-box ? 8px : 0px);
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height - 10px) * (root.pref-sub-pos - 50) / 50;
+                                            border-radius: 4px; background: root.pref-sub-box ? #000000c0 : transparent;
+                                            pv := Text { text: "This is how your subtitles will look."; color: root.pref-sub-rgb;
+                                                         font-size: 18px * root.pref-sub-scale; font-weight: 600;
+                                                         horizontal-alignment: center; vertical-alignment: center; }
+                                        }
                                     }
                                 }
+                                SetRow { label: "Size";
+                                    Seg { labels: ["Small", "Normal", "Large", "Huge"];
+                                          selected: root.pref-sub-scale < 0.9 ? 0 : root.pref-sub-scale < 1.12 ? 1 : root.pref-sub-scale < 1.4 ? 2 : 3;
+                                          pick(i) => { root.set-pref("sub-scale", i == 0 ? "0.8" : i == 1 ? "1.0" : i == 2 ? "1.25" : "1.6"); } } }
+                                SetRow { label: "Colour";
+                                    for c in [{ v: #FFFFFF, s: "#FFFFFF" }, { v: #FFE066, s: "#FFE066" }, { v: #7FDBFF, s: "#7FDBFF" }, { v: #9BE37A, s: "#9BE37A" }, { v: #FFB3D1, s: "#FFB3D1" }] : Rectangle {
+                                        width: 30px; height: 30px; border-radius: 15px; background: c.v;
+                                        border-width: root.pref-sub-color == c.s ? 3px : 0px; border-color: #5ac8fa;
+                                        TouchArea { clicked => { root.set-pref("sub-color", c.s); } mouse-cursor: pointer; }
+                                    } }
+                                SetRow { label: "Background box"; desc: "Easier to read on bright scenes";
+                                    Toggle { on: root.pref-sub-box; toggled => { root.set-pref("sub-box", root.pref-sub-box ? "0" : "1"); } } }
+                                SetRow { last: true; label: "Position"; desc: "100 = bottom of the picture";
+                                    PillButton { height: 34px; label: "−"; clicked => { root.set-pref("sub-pos", max(50, root.pref-sub-pos - 5)); } }
+                                    Rectangle { width: 64px; height: 34px; border-radius: 17px; background: #ffffff0b;
+                                        Text { text: root.pref-sub-pos; color: white; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } }
+                                    PillButton { height: 34px; label: "+"; clicked => { root.set-pref("sub-pos", min(100, root.pref-sub-pos + 5)); } } }
+                            }
+                            GroupTitle { text: "ONLINE SEARCH"; }
+                            SetCard {
+                                SetRow { label: "Search automatically"; desc: "Only when a film or episode has no built-in subtitles in your languages";
+                                    Toggle { on: root.pref-autosearch; toggled => { root.set-pref("autosearch", root.pref-autosearch ? "0" : "1"); } } }
+                                SetRow { label: "OpenSubtitles API key"; desc: "Free: create an account, then Profile → API consumers → New consumer";
+                                    Rectangle { width: 260px; height: 36px; border-radius: 18px; background: #ffffff0b; border-width: 1px; border-color: osk.has-focus ? #ffffff50 : #ffffff14;
+                                        osk := TextInput { x: 14px; width: parent.width - 28px; height: parent.height; vertical-alignment: center; single-line: true;
+                                            input-type: InputType.password; text <=> root.os-key; color: white; font-size: 13px; } }
+                                    PillButton { height: 36px; label: "Get a key"; clicked => { root.open-url("https://www.opensubtitles.com/en/consumers"); } } }
+                                SetRow { label: "SubDL API key"; desc: "Free: subdl.com → Panel → API";
+                                    Rectangle { width: 260px; height: 36px; border-radius: 18px; background: #ffffff0b; border-width: 1px; border-color: sdk.has-focus ? #ffffff50 : #ffffff14;
+                                        sdk := TextInput { x: 14px; width: parent.width - 28px; height: parent.height; vertical-alignment: center; single-line: true;
+                                            input-type: InputType.password; text <=> root.subdl-key; color: white; font-size: 13px; } }
+                                    PillButton { height: 36px; label: "Get a key"; clicked => { root.open-url("https://subdl.com/panel/api"); } } }
+                                SetRow { last: true; label: "Save the keys"; desc: "Keys stay on this PC only";
+                                    PillButton { height: 36px; label: "Save"; primary: true; clicked => { root.save-settings(); } } }
                             }
                         }
-                    }
 
-                    // storage + about
-                    HorizontalLayout { spacing: 18px;
-                        Rectangle {
-                            horizontal-stretch: 1; border-radius: 18px; background: #ffffff08; border-width: 1px; border-color: #ffffff12;
-                            height: stcol.preferred-height;
-                            stcol := HorizontalLayout { padding: 22px; spacing: 14px;
-                                VerticalLayout { horizontal-stretch: 1; spacing: 3px;
-                                    Text { text: "Storage"; color: white; font-size: 18px; font-weight: 800; }
-                                    Text { text: "Posters, catalogue and TV guide cache: " + root.cache-size; color: Theme.dim; font-size: 12px; }
-                                }
-                                PillButton { y: 2px; label: "Clear cache"; clicked => { root.clear-cache(); } }
+                        // ===== Account
+                        if root.settings-section == "account" : VerticalLayout { spacing: 10px;
+                            GroupTitle { text: "SIGNED IN"; }
+                            SetCard {
+                                SetRow { label: root.acc-user; desc: "Xtream Codes account on " + root.acc-server; }
+                                SetRow { last: true; label: "Sign out"; desc: "Removes the account from this PC. Your history and My list stay.";
+                                    PillButton { height: 36px; label: "Sign out"; clicked => { root.logout(); } } }
                             }
                         }
-                        Rectangle {
-                            horizontal-stretch: 1; border-radius: 18px; background: #ffffff08; border-width: 1px; border-color: #ffffff12;
-                            height: abcol.preferred-height;
-                            abcol := VerticalLayout { padding: 22px; spacing: 3px;
-                                Text { text: "About"; color: white; font-size: 18px; font-weight: 800; }
-                                Text { text: "Lumen " + root.app-version + "  ·  Rust + Slint + libmpv"; color: Theme.dim; font-size: 12px; }
+
+                        // ===== Data & about
+                        if root.settings-section == "data" : VerticalLayout { spacing: 10px;
+                            GroupTitle { text: "STORAGE"; }
+                            SetCard {
+                                SetRow { last: true; label: "Cache"; desc: "Posters, catalogue and TV guide: " + root.cache-size + ". Rebuilt automatically.";
+                                    PillButton { height: 36px; label: "Clear cache"; clicked => { root.clear-cache(); } } }
+                            }
+                            GroupTitle { text: "ABOUT"; }
+                            SetCard {
+                                SetRow { label: "Lumen " + root.app-version; desc: root.update-status != "" ? root.update-status : "Checks GitHub for new versions at start-up";
+                                    PillButton { height: 36px; label: "Check for updates"; clicked => { root.check-updates(); } } }
+                                SetRow { last: true; label: "Source code"; desc: "github.com/RicardoFernandes99/lumen · made with Rust, Slint and libmpv";
+                                    PillButton { height: 36px; label: "Open"; clicked => { root.open-url("https://github.com/RicardoFernandes99/lumen"); } } }
                             }
                         }
                     }

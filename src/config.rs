@@ -22,6 +22,22 @@ pub struct Config {
     pub sub_scale: f32,
     /// preferred audio language code ("" = the stream's default)
     pub audio_lang: String,
+    /// page shown at start: home | live | movies | series | mylist
+    pub start_page: String,
+    /// no screen saver / sleep while something plays
+    pub keep_awake: bool,
+    /// start the next episode by itself when one ends
+    pub autoplay_next: bool,
+    /// deinterlace interlaced streams (1080i / 576i live channels)
+    pub deinterlace: bool,
+    /// built-in subtitles in a wanted language turn on by themselves
+    pub subs_default: bool,
+    /// subtitle colour (#RRGGBB), dark box behind the text, vertical position (100 = bottom)
+    pub sub_color: String,
+    pub sub_box: bool,
+    pub sub_pos: i32,
+    /// search online when a film/episode has no built-in subtitle in a wanted language
+    pub auto_sub_search: bool,
 }
 
 impl Default for Config {
@@ -34,6 +50,15 @@ impl Default for Config {
             hwdec: false,
             sub_scale: 1.0,
             audio_lang: String::new(),
+            start_page: "home".into(),
+            keep_awake: true,
+            autoplay_next: true,
+            deinterlace: false,
+            subs_default: true,
+            sub_color: "#FFFFFF".into(),
+            sub_box: false,
+            sub_pos: 100,
+            auto_sub_search: true,
         }
     }
 }

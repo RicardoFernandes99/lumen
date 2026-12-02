@@ -696,8 +696,9 @@ fn load_url(ui: &AppWindow, url: &str) {
     MPV.with(|m| {
         if let Some(m) = m.borrow().as_ref() {
             m.set_property("pause", "no");
-            let (at, langs) = with(|s| (s.resume_at, s.cfg.sub_langs.clone()));
+            let (at, langs, subs_on) = with(|s| (s.resume_at, s.cfg.sub_langs.clone(), s.cfg.subs_default));
             m.set_property("slang", &mpv_slang(&langs));
+            m.set_property("sid", if subs_on { "auto" } else { "no" });
             m.set_property("start", &if at > 0.0 { format!("{at:.0}") } else { "none".to_string() });
             if at > 0.0 {
                 ui.set_player_msg(format!("Resuming at {}", fmt_time(at)).into());
@@ -1644,7 +1645,20 @@ fn tick(ui: &AppWindow) {
             ui.set_ended(eof);
             if eof {
                 ui.set_controls_visible(true);
+                if ui.get_has_next() && with(|s| s.cfg.autoplay_next) {
+                    let w = ui.as_weak();
+                    slint::Timer::single_shot(Duration::from_secs(3), move || {
+                        if let Some(ui) = w.upgrade() {
+                            if ui.get_ended() && ui.get_screen() == "player" {
+                                play_next_episode(&ui);
+                            }
+                        }
+                    });
+                }
             }
+        }
+        if !paused && with(|s| s.cfg.keep_awake) {
+            keep_awake();
         }
         if let Some(p) = pos {
             with(|s| s.play_ok = true);
@@ -1781,7 +1795,7 @@ fn refresh_tracks(ui: &AppWindow) {
         if let Some(t) = tracks.iter().find(|t| t.kind == "sub" && t.selected) {
             ui.set_active_sub(format!("Subtitles: {}", lang_name(&t.lang)).into());
         }
-        if !has_builtin {
+        if !has_builtin && with(|s| s.cfg.auto_sub_search) {
             sub_search(ui, false); // results wait in the online panel; a hint shows up
         }
     }
@@ -2009,6 +2023,52 @@ fn sub_load_local(ui: &AppWindow) {
 
 // ------------------------------------------------------------------ settings
 
+/// Reset Windows' idle timers so the screen saver / sleep don't kick in during playback.
+fn keep_awake() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetThreadExecutionState(flags: u32) -> u32;
+        }
+        const ES_SYSTEM_REQUIRED: u32 = 0x1;
+        const ES_DISPLAY_REQUIRED: u32 = 0x2;
+        unsafe { SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
+    }
+}
+
+fn open_url(url: &str) {
+    if url.starts_with("https://") {
+        let _ = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    }
+}
+
+/// One entry point for every settings control: key + value as text.
+fn set_pref(ui: &AppWindow, key: &str, val: &str) {
+    let on = val == "1" || val == "true";
+    with(|s| {
+        let c = &mut s.cfg;
+        match key {
+            "start" => c.start_page = val.to_string(),
+            "awake" => c.keep_awake = on,
+            "autonext" => c.autoplay_next = on,
+            "hwdec" => c.hwdec = on,
+            "deint" => c.deinterlace = on,
+            "subs-default" => c.subs_default = on,
+            "sub-scale" => c.sub_scale = val.parse().unwrap_or(1.0),
+            "sub-color" => c.sub_color = val.to_string(),
+            "sub-box" => c.sub_box = on,
+            "sub-pos" => c.sub_pos = val.parse().unwrap_or(100),
+            "autosearch" => c.auto_sub_search = on,
+            "audio" => c.audio_lang = val.to_string(),
+            _ => {}
+        }
+        c.save();
+    });
+    apply_player_prefs();
+    refresh_settings(ui);
+}
+
 /// Apply playback preferences from the config to mpv (start-up and whenever they change).
 fn apply_player_prefs() {
     let (hw, scale, audio) = with(|s| (s.cfg.hwdec, s.cfg.sub_scale, s.cfg.audio_lang.clone()));
@@ -2019,6 +2079,12 @@ fn apply_player_prefs() {
                 m.set_property("vf", if hw { "format=yuv420p" } else { "" });
             }
             m.set_property("sub-scale", &format!("{:.2}", scale.clamp(0.5, 2.5)));
+            let (color, boxed, pos, deint) = with(|s| (s.cfg.sub_color.clone(), s.cfg.sub_box, s.cfg.sub_pos, s.cfg.deinterlace));
+            m.set_property("sub-color", &color);
+            m.set_property("sub-border-style", if boxed { "background-box" } else { "outline-and-shadow" });
+            m.set_property("sub-back-color", "#C0000000");
+            m.set_property("sub-pos", &pos.clamp(50, 100).to_string());
+            m.set_property("deinterlace", if deint { "auto" } else { "no" });
             m.set_property("alang", &if audio.is_empty() { String::new() } else { mpv_slang(&[audio]) });
         }
     });
@@ -2061,6 +2127,20 @@ fn refresh_settings(ui: &AppWindow) {
         ui.set_acc_user(a.username.into());
     }
     ui.set_pref_hwdec(hw);
+    let c = with(|s| s.cfg.clone());
+    ui.set_pref_start(c.start_page.clone().into());
+    ui.set_pref_awake(c.keep_awake);
+    ui.set_pref_autonext(c.autoplay_next);
+    ui.set_pref_deint(c.deinterlace);
+    ui.set_pref_subs_default(c.subs_default);
+    ui.set_pref_sub_color(c.sub_color.clone().into());
+    let hex = c.sub_color.trim_start_matches('#');
+    if let Ok(v) = u32::from_str_radix(hex, 16) {
+        ui.set_pref_sub_rgb(slint::Color::from_rgb_u8((v >> 16) as u8, (v >> 8) as u8, v as u8));
+    }
+    ui.set_pref_sub_box(c.sub_box);
+    ui.set_pref_sub_pos(c.sub_pos);
+    ui.set_pref_autosearch(c.auto_sub_search);
     ui.set_pref_sub_scale(scale);
     ui.set_pref_audio(audio.into());
     let bytes: u64 = cache_dirs().iter().map(|d| dir_size(d)).sum();
@@ -2217,7 +2297,10 @@ fn main() -> Result<(), slint::PlatformError> {
                             s.client = Some(client);
                         });
                         ui.set_status("".into());
-                        go_home(ui);
+                        match with(|s| s.cfg.start_page.clone()).as_str() {
+                            p @ ("live" | "movies" | "series" | "mylist") => load_tab(ui, p),
+                            _ => go_home(ui),
+                        }
                     }
                     Err(e) => {
                         ui.set_screen("login".into());
@@ -2244,6 +2327,22 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_cat_search_changed(move |t| {
             with(|s| s.cat_filter = t.to_string());
             render_categories(&w.unwrap());
+        });
+        let w = ui.as_weak();
+        ui.on_set_pref(move |k, v| set_pref(&w.unwrap(), &k, &v));
+        ui.on_open_url(|u| open_url(&u));
+        let w = ui.as_weak();
+        ui.on_check_updates(move || {
+            let ui = w.unwrap();
+            ui.set_update_status("Checking…".into());
+            bg(&ui, update::check, |ui, r| match r {
+                Some(r) => {
+                    ui.set_update_version(r.version.clone().into());
+                    ui.set_update_status(format!("Version {} is available", r.version).into());
+                    with(|s| s.update = Some(r));
+                }
+                None => ui.set_update_status("You have the latest version".into()),
+            });
         });
         let w = ui.as_weak();
         ui.on_install_update(move || {
