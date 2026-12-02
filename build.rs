@@ -12,6 +12,35 @@ fn main() {
     println!("cargo:rerun-if-changed=vendor/mpv/libmpv.dll.a");
     println!("cargo:rerun-if-changed=vendor/mpv/libmpv-2.dll");
 
+    // Windows resources: app icon + version info (compiled with MSYS2 windres, linked as an object).
+    println!("cargo:rerun-if-changed=assets/ferrotv.rc");
+    println!("cargo:rerun-if-changed=assets/ferrotv.ico");
+    {
+        let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("ferrotv-res.o");
+        let windres = [r"C:\msys64\ucrt64\bin\windres.exe", "windres"]
+            .into_iter()
+            .find(|w| std::process::Command::new(w).arg("--version").output().is_ok());
+        if let Some(w) = windres {
+            // windres runs gcc's preprocessor, which must be on PATH
+            let path = format!(r"C:\msys64\ucrt64\bin;{}", std::env::var("PATH").unwrap_or_default());
+            let ok = std::process::Command::new(w)
+                .env("PATH", path)
+                .current_dir(manifest.join("assets"))
+                .args(["ferrotv.rc", "-O", "coff", "-o"])
+                .arg(&out)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if ok {
+                println!("cargo:rustc-link-arg-bins={}", out.display());
+            } else {
+                println!("cargo:warning=windres failed: exe will have no icon");
+            }
+        } else {
+            println!("cargo:warning=windres not found: exe will have no icon");
+        }
+    }
+
     // Copy the DLL next to the built executable so `cargo run` just works.
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     // OUT_DIR = target/<profile>/build/<pkg>[/<hash>]/out  -> target/<profile>

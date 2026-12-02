@@ -1,0 +1,11 @@
+FerroTV uses these third-party components:
+
+- libmpv (mpv player library), distributed as libmpv-2.dll
+  License: GNU LGPL v2.1 or later — https://mpv.io  /  https://github.com/mpv-player/mpv
+  Build: shinchiro/mpv-winbuild-cmake (https://github.com/shinchiro/mpv-winbuild-cmake)
+  The DLL is used unmodified and can be replaced with any compatible libmpv-2.dll.
+
+- Slint UI toolkit — https://slint.dev (used under the Slint Royalty-free license / GPLv3 options)
+- Rust crates listed in Cargo.lock (MIT / Apache-2.0 and similar licenses)
+
+Subtitles are fetched from OpenSubtitles.com and SubDL.com with your own API keys.
