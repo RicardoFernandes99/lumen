@@ -37,9 +37,10 @@ pub struct Category {
     pub name: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Kind {
     Live,
+    #[default]
     Movie,
     Series,
     Episode,
@@ -56,7 +57,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Item {
     pub id: String,
     pub name: String,
@@ -68,6 +69,48 @@ pub struct Item {
     pub episode: i32,
     /// poster / channel logo / episode still (may be empty)
     pub image: String,
+    // metadata from the list call (when the server sends it)
+    pub category: String,
+    pub added: i64,
+    pub rating: f32,
+    pub plot: String,
+    pub genre: String,
+    pub year: String,
+    pub backdrop: String,
+}
+
+/// Extra movie details from get_vod_info.
+#[derive(Clone, Debug, Default)]
+pub struct VodInfo {
+    pub backdrop: String,
+    pub plot: String,
+    pub genre: String,
+    pub duration: String,
+    pub year: String,
+    pub rating: f32,
+    pub tmdb: String,
+    pub cast: String,
+    pub director: String,
+}
+
+fn first_str(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(x)) => x.clone(),
+        Some(Value::Array(a)) => a.iter().find_map(|x| x.as_str().map(str::to_string)).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn year_of(name: &str, date: &str) -> String {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"\b(19[3-9]\d|20[0-4]\d)\b").unwrap());
+    re.find(date).or_else(|| re.find(name)).map(|m| m.as_str().to_string()).unwrap_or_default()
+}
+
+fn rating_of(v: &Value) -> f32 {
+    let r: f32 = s(v, "rating").parse().unwrap_or(0.0);
+    let r = if r > 10.0 { s(v, "rating_5based").parse::<f32>().map(|x| x * 2.0).unwrap_or(0.0) } else { r };
+    if r.is_finite() { r.clamp(0.0, 10.0) } else { 0.0 }
 }
 
 #[derive(Clone)]
@@ -156,21 +199,26 @@ impl Client {
             let (id, ext, detail) = match kind {
                 Kind::Live => (s(it, "stream_id"), "ts".to_string(), String::new()),
                 Kind::Movie => {
-                    let mut d = s(it, "rating");
-                    if let Ok(f) = d.parse::<f32>() {
-                        d = if f > 0.0 { format!("{f:.1}") } else { String::new() };
-                    }
-                    if !d.is_empty() && d != "0" {
-                        d = format!("★ {d}");
-                    } else {
-                        d.clear();
-                    }
+                    let r = rating_of(it);
+                    let d = if r > 0.0 { format!("★ {r:.1}") } else { String::new() };
                     (s(it, "stream_id"), s(it, "container_extension"), d)
                 }
                 _ => (s(it, "series_id"), String::new(), s(it, "releaseDate")),
             };
             let raw = s(it, "name");
+            let date = s(it, "releaseDate");
+            let added: i64 = match kind {
+                Kind::Series => s(it, "last_modified").parse().unwrap_or(0),
+                _ => s(it, "added").parse().unwrap_or(0),
+            };
             out.push(Item {
+                category: s(it, "category_id"),
+                added,
+                rating: rating_of(it),
+                plot: s(it, "plot"),
+                genre: s(it, "genre"),
+                year: year_of(&raw, &date),
+                backdrop: first_str(it.get("backdrop_path")),
                 id,
                 name: if kind == Kind::Live { raw } else { display_name(&raw) },
                 ext: if ext.is_empty() { "mp4".into() } else { ext },
@@ -186,6 +234,24 @@ impl Client {
             });
         }
         Ok(out)
+    }
+
+    /// Backdrop, plot, genre... for one movie.
+    pub fn vod_info(&self, id: &str) -> Option<VodInfo> {
+        let v = get_json(&self.agent, &self.api(&format!("&action=get_vod_info&vod_id={}", enc(id)))).ok()?;
+        let i = v.get("info")?;
+        let tmdb: String = { let t = s(i, "tmdb_id"); if t.is_empty() { s(i, "tmdb") } else { t } }.chars().filter(|c| c.is_ascii_digit()).collect();
+        Some(VodInfo {
+            backdrop: first_str(i.get("backdrop_path")),
+            plot: { let p = s(i, "plot"); if p.is_empty() { s(i, "description") } else { p } },
+            genre: s(i, "genre"),
+            duration: s(i, "duration"),
+            year: year_of(&s(i, "name"), &s(i, "releasedate")),
+            rating: rating_of(i),
+            tmdb: if tmdb == "0" { String::new() } else { tmdb },
+            cast: s(i, "cast"),
+            director: s(i, "director"),
+        })
     }
 
     /// Movie TMDB id (only in get_vod_info on many servers).
@@ -231,6 +297,9 @@ impl Client {
                     season,
                     episode: epn,
                     image: e.get("info").map(|i| s(i, "movie_image")).filter(|u| !u.is_empty()).unwrap_or_else(|| cover.clone()),
+                    plot: e.get("info").map(|i| s(i, "plot")).unwrap_or_default(),
+                    genre: e.get("info").map(|i| s(i, "duration")).unwrap_or_default(), // episodes: duration text
+                    ..Default::default()
                 };
                 match seasons.iter_mut().find(|(n, _)| *n == season) {
                     Some((_, list)) => list.push(item),

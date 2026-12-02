@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod home;
 mod images;
 mod library;
 mod mpv;
@@ -14,7 +15,8 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use library::{Entry, Library};
-use xtream::{Category, Client, Item, Kind};
+use std::collections::HashMap;
+use xtream::{Category, Client, Item, Kind, VodInfo};
 
 slint::include_modules!();
 
@@ -51,7 +53,18 @@ struct State {
     return_to: String,
     // home rows: continue watching (0) and favourites (1)
     home_entries: [Vec<Entry>; 2],
-    home_models: Vec<(Rc<VecModel<ItemData>>, Vec<String>)>,
+    /// (section, model, image key per row) for every home row, to fill in posters as they load
+    home_models: Vec<(i32, Rc<VecModel<ItemData>>, Vec<String>)>,
+    catalog: Option<Rc<home::Catalog>>,
+    catalog_loading: bool,
+    featured: Vec<(Item, VodInfo)>,
+    hero_model: Option<(Rc<VecModel<HeroData>>, Vec<String>)>,
+    /// items behind home sections 2.. (top/recent movies & series)
+    home_items: HashMap<i32, Vec<Item>>,
+    /// category ids behind the home category tiles, per tab ("movies" / "series")
+    home_cats: HashMap<String, Vec<String>>,
+    /// category to select once the tab's categories are loaded
+    pending_cat: Option<String>,
 }
 
 #[derive(Clone)]
@@ -112,6 +125,24 @@ fn kind_of(tab: &str) -> Kind {
 }
 
 fn load_tab(ui: &AppWindow, tab: &str) {
+    if tab == "mylist" {
+        ui.set_tab(tab.into());
+        ui.set_screen("browse".into());
+        ui.set_in_series(false);
+        ui.set_search("".into());
+        ui.set_categories(model(vec![CategoryData { id: "fav".into(), name: "My list".into() }]));
+        ui.set_selected_category(0);
+        ui.set_busy(false);
+        with(|s| {
+            s.tab = None;
+            s.series = None;
+            s.filter.clear();
+            s.gen += 1;
+            s.items = s.lib.favourites.iter().map(|e| e.to_item()).collect();
+        });
+        refresh_items(ui);
+        return;
+    }
     let kind = kind_of(tab);
     ui.set_tab(tab.into());
     ui.set_screen("browse".into());
@@ -135,12 +166,15 @@ fn load_tab(ui: &AppWindow, tab: &str) {
         }
         match r {
             Ok(cats) => {
-                let first = if cats.len() > 1 { 1 } else { 0 };
+                let pending = with(|s| s.pending_cat.take());
+                let first = pending
+                    .and_then(|id| cats.iter().position(|c| c.id == id))
+                    .unwrap_or(if cats.len() > 1 { 1 } else { 0 });
                 ui.set_categories(model(
                     cats.iter().map(|c| CategoryData { id: c.id.clone().into(), name: c.name.clone().into() }).collect(),
                 ));
                 with(|s| s.categories = cats);
-                load_category(ui, first);
+                load_category(ui, first as i32);
             }
             Err(e) => {
                 ui.set_busy(false);
@@ -253,8 +287,20 @@ fn on_image_loaded(url: &str, img: &slint::Image) {
     for i in idx {
         set_row_image(i, img.clone());
     }
+    let hero = with(|s| s.hero_model.clone());
+    if let Some((m, urls)) = hero {
+        for (i, u) in urls.iter().enumerate() {
+            if u == url {
+                if let Some(mut row) = m.row_data(i) {
+                    row.image = img.clone();
+                    row.has_image = true;
+                    m.set_row_data(i, row);
+                }
+            }
+        }
+    }
     let homes = with(|s| s.home_models.clone());
-    for (m, urls) in homes {
+    for (_, m, urls) in homes {
         for (i, u) in urls.iter().enumerate() {
             if u == url {
                 if let Some(mut row) = m.row_data(i) {
@@ -556,7 +602,8 @@ fn stop_playback(ui: &AppWindow) {
 
 fn entry_card(e: &Entry, continue_row: bool) -> (ItemData, String) {
     let is_ep = e.kind == "episode";
-    let url = if is_ep && !e.series_image.is_empty() { e.series_image.clone() } else { e.image.clone() };
+    // continue watching uses wide cards: episode still / movie art; favourites use posters
+    let url = if is_ep && (!continue_row || e.image.is_empty()) && !e.series_image.is_empty() { e.series_image.clone() } else { e.image.clone() };
     let img = images::get(&url);
     let left = (e.duration - e.position).max(0.0);
     let sub = if !continue_row {
@@ -569,7 +616,7 @@ fn entry_card(e: &Entry, continue_row: bool) -> (ItemData, String) {
         format!("{} min left", (left / 60.0).ceil() as i64)
     };
     let data = ItemData {
-        name: if is_ep { e.series_name.clone() } else { e.name.clone() }.into(),
+        name: if is_ep { xtream::display_name(&e.series_name) } else if e.kind == "live" { e.name.clone() } else { xtream::display_name(&e.name) }.into(),
         detail: SharedString::new(),
         kind: if is_ep { "series".into() } else { e.kind.clone().into() },
         has_image: img.is_some(),
@@ -581,9 +628,49 @@ fn entry_card(e: &Entry, continue_row: bool) -> (ItemData, String) {
     (data, url)
 }
 
+fn item_card(it: &Item, lib: &Library) -> (ItemData, String) {
+    let img = images::get(&it.image);
+    let data = ItemData {
+        name: it.name.clone().into(),
+        detail: if it.rating > 0.0 { format!("★ {:.1}", it.rating) } else { String::new() }.into(),
+        kind: it.kind.as_str().into(),
+        has_image: img.is_some(),
+        image: img.unwrap_or_default(),
+        fav: lib.is_fav(library::kind_str(it.kind), &it.id),
+        progress: item_progress(lib, it, ""),
+        sub: if it.kind == Kind::Series { it.year.clone() } else { String::new() }.into(),
+    };
+    (data, it.image.clone())
+}
+
+fn set_section(ui: &AppWindow, sec: i32, rows: Vec<ItemData>, urls: Vec<String>) {
+    let m = Rc::new(VecModel::from(rows));
+    let mr = ModelRc::from(m.clone());
+    match sec {
+        0 => ui.set_continue_items(mr),
+        1 => ui.set_fav_items(mr),
+        2 => ui.set_top_movies(mr),
+        3 => ui.set_recent_movies(mr),
+        4 => ui.set_top_series(mr),
+        5 => ui.set_recent_series(mr),
+        _ => {}
+    }
+    with(|s| {
+        s.home_models.retain(|(k, _, _)| *k != sec);
+        s.home_models.push((sec, m, urls));
+    });
+}
+
+fn fmt_count(n: usize) -> String {
+    match n {
+        0..=999 => n.to_string(),
+        1000..=9999 => format!("{:.1}k", n as f32 / 1000.0).replace(".0k", "k"),
+        _ => format!("{}k", n / 1000),
+    }
+}
+
 fn refresh_home(ui: &AppWindow) {
     let (cont, favs) = with(|s| (s.lib.continue_watching(), s.lib.favourites.clone()));
-    let mut models = Vec::new();
     for (i, list) in [&cont, &favs].into_iter().enumerate() {
         let (rows, urls): (Vec<ItemData>, Vec<String>) = list
             .iter()
@@ -593,14 +680,107 @@ fn refresh_home(ui: &AppWindow) {
                 (d, u)
             })
             .unzip();
-        let m = Rc::new(VecModel::from(rows));
-        if i == 0 { ui.set_continue_items(ModelRc::from(m.clone())); } else { ui.set_fav_items(ModelRc::from(m.clone())); }
-        models.push((m, urls));
+        set_section(ui, i as i32, rows, urls);
     }
-    with(|s| {
-        s.home_entries = [cont, favs];
-        s.home_models = models;
+    ui.set_mylist_count(format!("{} saved", favs.len()).into());
+    with(|s| s.home_entries = [cont, favs]);
+    match with(|s| s.catalog.clone()) {
+        Some(cat) => render_catalog(ui, &cat),
+        None => load_catalog(ui),
+    }
+}
+
+fn render_catalog(ui: &AppWindow, cat: &home::Catalog) {
+    let lists = [
+        (2, home::top(&cat.movies, 10)),
+        (3, home::recent(&cat.movies, 24)),
+        (4, home::top(&cat.series, 10)),
+        (5, home::recent(&cat.series, 24)),
+    ];
+    for (sec, list) in lists {
+        let (rows, urls): (Vec<ItemData>, Vec<String>) = with(|s| list.iter().map(|it| item_card(it, &s.lib)).unzip());
+        set_section(ui, sec, rows, urls);
+        with(|s| s.home_items.insert(sec, list));
+    }
+    let tiles = |items: &[Item], cats: &[Category], key: &str| -> Vec<CatTile> {
+        let big = home::biggest_categories(items, cats, 14);
+        with(|s| s.home_cats.insert(key.into(), big.iter().map(|(c, _)| c.id.clone()).collect()));
+        big.iter()
+            .enumerate()
+            .map(|(i, (c, n))| CatTile { name: c.name.clone().into(), count: format!("{} titles", fmt_count(*n)).into(), hue: (i % 6) as i32 })
+            .collect()
+    };
+    ui.set_movie_cats(model(tiles(&cat.movies, &cat.movie_cats, "movies")));
+    ui.set_series_cats(model(tiles(&cat.series, &cat.series_cats, "series")));
+    ui.set_live_count(format!("{} channels", fmt_count(cat.live_count)).into());
+    ui.set_movie_count(format!("{} titles", fmt_count(cat.movies.len())).into());
+    ui.set_series_count(format!("{} shows", fmt_count(cat.series.len())).into());
+    let featured = with(|s| s.featured.clone());
+    if !featured.is_empty() {
+        set_hero(ui, featured);
+    }
+}
+
+fn load_catalog(ui: &AppWindow) {
+    let client = with(|s| {
+        if s.catalog_loading || s.catalog.is_some() {
+            return None;
+        }
+        s.catalog_loading = true;
+        s.client.clone()
     });
+    let Some(client) = client else { return };
+    ui.set_home_loading(true);
+    let c2 = client.clone();
+    bg(ui, move || home::fetch(&client), move |ui, r| {
+        with(|s| s.catalog_loading = false);
+        ui.set_home_loading(false);
+        match r {
+            Ok(cat) => {
+                let cat = Rc::new(cat);
+                with(|s| s.catalog = Some(cat.clone()));
+                if ui.get_screen() == "home" {
+                    render_catalog(ui, &cat);
+                }
+                // featured banner needs one details call per title: do it after the rows are up
+                let movies = home::Catalog { movies: cat.movies.clone(), ..Default::default() };
+                bg(ui, move || home::featured(&c2, &movies, 8), |ui, list| {
+                    with(|s| s.featured = list.clone());
+                    set_hero(ui, list);
+                });
+            }
+            Err(e) => ui.set_status(format!("Could not load the catalogue: {e}").into()),
+        }
+    });
+}
+
+fn set_hero(ui: &AppWindow, list: Vec<(Item, VodInfo)>) {
+    let (rows, urls): (Vec<HeroData>, Vec<String>) = list
+        .iter()
+        .map(|(it, v)| {
+            let key = format!("{}{}", images::BIG, if v.backdrop.is_empty() { &it.image } else { &v.backdrop });
+            let img = images::get(&key);
+            let year = if v.year.is_empty() { it.year.clone() } else { v.year.clone() };
+            let genre = if v.genre.is_empty() { it.genre.clone() } else { v.genre.clone() };
+            let meta: Vec<String> = [year, genre.replace(" / ", ", "), v.duration.clone()].into_iter().filter(|x| !x.is_empty()).collect();
+            let rating = if v.rating > 0.0 { v.rating } else { it.rating };
+            (
+                HeroData {
+                    title: it.name.clone().into(),
+                    meta: meta.join("  ·  ").into(),
+                    rating: if rating > 0.0 { format!("★ {rating:.1}") } else { String::new() }.into(),
+                    plot: if v.plot.is_empty() { it.plot.clone() } else { v.plot.clone() }.into(),
+                    kind: "MOVIE".into(),
+                    has_image: img.is_some(),
+                    image: img.unwrap_or_default(),
+                },
+                key,
+            )
+        })
+        .unzip();
+    let m = Rc::new(VecModel::from(rows));
+    ui.set_hero_items(ModelRc::from(m.clone()));
+    with(|s| s.hero_model = Some((m, urls)));
 }
 
 fn go_home(ui: &AppWindow) {
@@ -615,8 +795,20 @@ fn go_home(ui: &AppWindow) {
     refresh_home(ui);
 }
 
+/// Category tile on the home screen -> open that tab on that category.
+fn home_cat(ui: &AppWindow, tab: &str, idx: i32) {
+    let id = with(|s| s.home_cats.get(tab).and_then(|v| v.get(idx as usize)).cloned());
+    if let Some(id) = id {
+        with(|s| s.pending_cat = Some(id));
+        load_tab(ui, tab);
+    }
+}
+
 /// Click on a home card. row 0 = continue watching, 1 = favourites.
 fn home_open(ui: &AppWindow, row: i32, idx: i32) {
+    if row >= 2 {
+        return home_open_item(ui, row, idx);
+    }
     let Some(e) = with(|s| s.home_entries.get(row as usize).and_then(|l| l.get(idx as usize)).cloned()) else { return };
     match e.kind.as_str() {
         "episode" => {
@@ -661,6 +853,30 @@ fn home_open(ui: &AppWindow, row: i32, idx: i32) {
             open_series(ui, e.to_item());
         }
         _ => play_with_ctx(ui, e.to_item(), None),
+    }
+}
+
+/// Click on a catalogue card (sections 2..5) or the featured banner (6).
+fn home_open_item(ui: &AppWindow, sec: i32, idx: i32) {
+    let item = with(|s| {
+        if sec == 6 {
+            s.featured.get(idx as usize).map(|(i, v)| {
+                let mut i = i.clone();
+                if i.tmdb.is_empty() { i.tmdb = v.tmdb.clone(); }
+                i
+            })
+        } else {
+            s.home_items.get(&sec).and_then(|l| l.get(idx as usize)).cloned()
+        }
+    });
+    let Some(item) = item else { return };
+    if item.kind == Kind::Series {
+        ui.set_screen("browse".into());
+        ui.set_tab("series".into());
+        with(|s| s.tab = Some(Kind::Series));
+        open_series(ui, item);
+    } else {
+        play_with_ctx(ui, item, None);
     }
 }
 
@@ -1049,6 +1265,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let w = ui.as_weak();
         ui.on_home_open(move |r, i| home_open(&w.unwrap(), r, i));
         let w = ui.as_weak();
+        ui.on_home_cat(move |t, i| home_cat(&w.unwrap(), &t, i));
+        let w = ui.as_weak();
         ui.on_home_unfav(move |i| home_unfav(&w.unwrap(), i));
         let w = ui.as_weak();
         ui.on_home_forget(move |i| home_forget(&w.unwrap(), i));
@@ -1088,6 +1306,8 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_logout(move || {
             let ui = w.unwrap();
             with(|s| {
+                s.catalog = None;
+                s.featured.clear();
                 s.client = None;
                 s.cfg.account = None;
                 s.cfg.save();
@@ -1222,7 +1442,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 tmdb: args.get(4).cloned().unwrap_or_default(),
                 season: 0,
                 episode: 0,
-                image: String::new(),
+                ..Default::default()
             };
             start_playback(&ui, url, &title, item, None);
         }

@@ -1,0 +1,123 @@
+//! Data for the home screen: the full movie / series catalogue (fetched once per session),
+//! featured titles, Top 10s, recently added and the biggest categories.
+
+use crate::xtream::{Category, Client, Item, Kind, VodInfo};
+
+#[derive(Default)]
+pub struct Catalog {
+    pub movies: Vec<Item>,
+    pub series: Vec<Item>,
+    pub movie_cats: Vec<Category>,
+    pub series_cats: Vec<Category>,
+    pub live_cats: Vec<Category>,
+    pub live_count: usize,
+}
+
+/// Fetch everything the home screen needs (runs on a background thread).
+pub fn fetch(client: &Client) -> Result<Catalog, String> {
+    // the three big lists in parallel
+    let (c1, c2, c3) = (client.clone(), client.clone(), client.clone());
+    let movies = std::thread::spawn(move || c1.items(Kind::Movie, ""));
+    let series = std::thread::spawn(move || c2.items(Kind::Series, ""));
+    let live = std::thread::spawn(move || c3.items(Kind::Live, ""));
+    let movie_cats = client.categories(Kind::Movie).unwrap_or_default();
+    let series_cats = client.categories(Kind::Series).unwrap_or_default();
+    let live_cats = client.categories(Kind::Live).unwrap_or_default();
+    let movies = movies.join().map_err(|_| "worker crashed".to_string())??;
+    let series = series.join().map_err(|_| "worker crashed".to_string())?.unwrap_or_default();
+    let live_count = live.join().ok().and_then(|r| r.ok()).map(|v| v.len()).unwrap_or(0);
+    Ok(Catalog { movies, series, movie_cats, series_cats, live_cats, live_count })
+}
+
+/// Newest first (by "added" / "last_modified").
+pub fn recent(items: &[Item], n: usize) -> Vec<Item> {
+    let mut v: Vec<&Item> = items.iter().filter(|i| i.added > 0).collect();
+    v.sort_by(|a, b| b.added.cmp(&a.added));
+    dedup_names(v.into_iter(), n)
+}
+
+/// Best rated among the recently added titles (so it isn't all old classics).
+pub fn top(items: &[Item], n: usize) -> Vec<Item> {
+    let mut pool: Vec<&Item> = items.iter().filter(|i| i.rating > 0.0 && !i.image.is_empty()).collect();
+    pool.sort_by(|a, b| b.added.cmp(&a.added));
+    pool.truncate(600);
+    // a perfect 10 from very few votes is noise: prefer 6.0–9.6
+    pool.sort_by(|a, b| score(b).partial_cmp(&score(a)).unwrap_or(std::cmp::Ordering::Equal));
+    dedup_names(pool.into_iter(), n)
+}
+
+fn score(i: &Item) -> f32 {
+    if i.rating >= 9.7 { i.rating - 3.0 } else { i.rating }
+}
+
+/// Providers often list the same title several times (4K, HD, other language). Keep one.
+fn dedup_names<'a>(it: impl Iterator<Item = &'a Item>, n: usize) -> Vec<Item> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for i in it {
+        let key: String = i.name.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+        if seen.insert(key) {
+            out.push(i.clone());
+            if out.len() == n {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Categories with the most titles: (category, count), biggest first.
+pub fn biggest_categories(items: &[Item], cats: &[Category], n: usize) -> Vec<(Category, usize)> {
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for i in items {
+        *counts.entry(i.category.as_str()).or_default() += 1;
+    }
+    let mut v: Vec<(Category, usize)> = cats
+        .iter()
+        .filter_map(|c| counts.get(c.id.as_str()).map(|&k| (c.clone(), k)))
+        .filter(|(_, k)| *k > 0)
+        .collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v.truncate(n);
+    v
+}
+
+/// Featured banner: recent movies with artwork, plus their details (backdrop, plot...).
+pub fn featured(client: &Client, cat: &Catalog, n: usize) -> Vec<(Item, VodInfo)> {
+    let picks: Vec<Item> = top(&recent(&cat.movies, 80), n * 2);
+    let handles: Vec<_> = picks
+        .into_iter()
+        .map(|it| {
+            let c = client.clone();
+            std::thread::spawn(move || {
+                let info = c.vod_info(&it.id).unwrap_or_default();
+                (it, info)
+            })
+        })
+        .collect();
+    let mut out: Vec<(Item, VodInfo)> = handles.into_iter().filter_map(|h| h.join().ok()).collect();
+    // only keep ones that will look good: a backdrop (or at least a poster) and a plot
+    out.retain(|(i, v)| !v.backdrop.is_empty() || !i.image.is_empty());
+    out.sort_by_key(|(_, v)| v.backdrop.is_empty()); // backdrops first
+    out.truncate(n);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn it(name: &str, added: i64, rating: f32, cat: &str) -> Item {
+        Item { name: name.into(), added, rating, category: cat.into(), image: "x".into(), ..Default::default() }
+    }
+    #[test]
+    fn lists() {
+        let items = vec![it("A", 1, 7.0, "1"), it("B", 3, 9.9, "1"), it("C", 2, 8.0, "2"), it("c", 5, 8.0, "2")];
+        let r = recent(&items, 10);
+        assert_eq!(r.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["c", "B", "A"]); // "C" duplicate of "c"
+        let t = top(&items, 2);
+        assert_eq!(t[0].name, "c"); // 9.9 is penalised as noise
+        let cats = vec![Category { id: "1".into(), name: "One".into() }, Category { id: "2".into(), name: "Two".into() }];
+        let b = biggest_categories(&items, &cats, 5);
+        assert_eq!(b.len(), 2);
+    }
+}

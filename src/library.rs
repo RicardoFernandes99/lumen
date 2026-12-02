@@ -68,6 +68,7 @@ impl Entry {
             season: self.season,
             episode: self.episode,
             image: self.image.clone(),
+            ..Default::default()
         }
     }
 }

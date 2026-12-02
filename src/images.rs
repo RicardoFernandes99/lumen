@@ -9,9 +9,13 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 const WORKERS: usize = 6;
-const MAX_QUEUE: usize = 160;
+const MAX_QUEUE: usize = 240;
 const THUMB_W: u32 = 300;
 const THUMB_H: u32 = 450;
+/// Keys starting with this load a large version (hero backdrops) instead of a thumbnail.
+pub const BIG: &str = "big:";
+const BIG_W: u32 = 1280;
+const BIG_H: u32 = 720;
 
 enum Slot {
     Pending,
@@ -72,7 +76,11 @@ pub fn init(on_loaded: impl Fn(&str, &Image) + 'static) {
     }
 }
 
-fn fetch(agent: &ureq::Agent, dir: &PathBuf, url: &str) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+fn fetch(agent: &ureq::Agent, dir: &PathBuf, key: &str) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let (url, (tw, th)) = match key.strip_prefix(BIG) {
+        Some(u) => (u, (BIG_W, BIG_H)),
+        None => (key, (THUMB_W, THUMB_H)),
+    };
     let path = dir.join(format!("{:016x}", fnv(url)));
     let bytes = match std::fs::read(&path) {
         Ok(b) if !b.is_empty() => b,
@@ -84,7 +92,7 @@ fn fetch(agent: &ureq::Agent, dir: &PathBuf, url: &str) -> Option<SharedPixelBuf
         }
     };
     let img = image::load_from_memory(&bytes).ok()?;
-    let img = if img.width() > THUMB_W || img.height() > THUMB_H { img.thumbnail(THUMB_W, THUMB_H) } else { img };
+    let img = if img.width() > tw || img.height() > th { img.thumbnail(tw, th) } else { img };
     let rgba = img.to_rgba8();
     Some(SharedPixelBuffer::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height()))
 }
@@ -108,7 +116,8 @@ fn finish(url: String, buf: Option<SharedPixelBuffer<Rgba8Pixel>>) {
 
 /// Cached image, or None (and queue a download if not tried yet). UI thread only.
 pub fn get(url: &str) -> Option<Image> {
-    if url.is_empty() || !(url.starts_with("http://") || url.starts_with("https://")) {
+    let raw = url.strip_prefix(BIG).unwrap_or(url);
+    if !(raw.starts_with("http://") || raw.starts_with("https://")) {
         return None;
     }
     let queue = CACHE.with(|c| {
