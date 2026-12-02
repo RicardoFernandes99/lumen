@@ -1,6 +1,7 @@
 //! Xtream Codes "player_api.php" client.
 
 use crate::config::Account;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -31,13 +32,13 @@ pub fn s(v: &Value, key: &str) -> String {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Category {
     pub id: String,
     pub name: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Kind {
     Live,
     #[default]
@@ -57,7 +58,8 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Item {
     pub id: String,
     pub name: String,
@@ -82,7 +84,8 @@ pub struct Item {
 }
 
 /// One TV guide entry (times are unix seconds).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EpgItem {
     pub title: String,
     pub desc: String,
@@ -100,7 +103,7 @@ fn b64(s: &str) -> String {
 }
 
 /// Parsed XMLTV guide: programmes by channel id, and channel ids by normalised display name.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct XmlTv {
     pub progs: std::collections::HashMap<String, Vec<EpgItem>>,
     pub names: std::collections::HashMap<String, Vec<String>>,
@@ -153,7 +156,8 @@ pub struct SeriesData {
 }
 
 /// Extra movie details from get_vod_info.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VodInfo {
     pub backdrop: String,
     pub plot: String,

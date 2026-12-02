@@ -542,6 +542,13 @@ export component AppWindow inherits Window {
     in property <string> mylist-count;
     in property <bool> home-loading;
     callback home-cat(string, int);
+    // ---- global search
+    in-out property <string> gsearch;
+    in property <[ItemData]> search-movies;
+    in property <[ItemData]> search-series;
+    in property <[ItemData]> search-live;
+    in property <string> search-status;
+    callback global-search(string);
     callback hero-details(int);
 
     // ---- details page
@@ -660,7 +667,7 @@ export component AppWindow inherits Window {
     }
 
     // ======================================================== BROWSE / HOME / SETTINGS
-    if root.screen == "browse" || root.screen == "settings" || root.screen == "home" || root.screen == "details" : Rectangle {
+    if root.screen == "browse" || root.screen == "settings" || root.screen == "home" || root.screen == "details" || root.screen == "search" : Rectangle {
         // ambient backdrop: the current featured title, very dim
         if root.screen == "home" && root.hero-items.length > 0 : Image {
             width: parent.width; height: parent.height;
@@ -673,7 +680,7 @@ export component AppWindow inherits Window {
             // ---------------- top bar
             HorizontalLayout {
                 height: 72px; padding-left: 26px; padding-right: 26px; spacing: 14px;
-                HorizontalLayout { spacing: 10px; width: 180px;
+                HorizontalLayout { spacing: 10px; width: 290px;
                     Rectangle { y: 20px; width: 32px; height: 32px; border-radius: 9px;
                         background: @linear-gradient(135deg, Theme.accent 0%, Theme.accent2 100%);
                         Text { text: "F"; color: Theme.on-accent; font-size: 18px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
@@ -692,13 +699,27 @@ export component AppWindow inherits Window {
                     }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                HorizontalLayout { width: 180px; alignment: end;
+                HorizontalLayout { width: 290px; alignment: end; spacing: 10px;
                     Rectangle {
-                        y: 14px; height: 46px; width: 112px; border-radius: 23px;
+                        y: 14px; height: 46px; width: 228px; border-radius: 23px;
+                        background: gs.has-focus ? #ffffff1c : #ffffff0d; border-width: 1px; border-color: gs.has-focus ? #ffffff50 : #ffffff14;
+                        Path { x: 16px; y: 16px; width: 14px; height: 14px; commands: "M 6 0 A 6 6 0 1 0 6 12 A 6 6 0 1 0 6 0 M 10.5 10.5 L 14 14"; stroke: #ffffff90; stroke-width: 1.5px; fill: transparent; }
+                        if root.gsearch == "" : Text { x: 42px; height: parent.height; text: "Search everything"; color: #ffffff60; font-size: 13px; vertical-alignment: center; }
+                        gs := TextInput {
+                            x: 42px; width: parent.width - 56px; height: parent.height; single-line: true; vertical-alignment: center;
+                            text <=> root.gsearch; color: white; font-size: 13px;
+                            edited => { root.global-search(self.text); }
+                        }
+                    }
+                    Rectangle {
+                        y: 14px; height: 46px; width: 46px; border-radius: 23px;
                         background: root.screen == "settings" ? #f3f4f6 : (sta2.has-hover ? #ffffff1c : #ffffff0d);
                         border-width: 1px; border-color: #ffffff14;
-                        Text { text: "Settings"; color: root.screen == "settings" ? #0b0e14 : #c3c9d4; font-size: 14px; font-weight: 600;
-                               horizontal-alignment: center; vertical-alignment: center; }
+                        Path {
+                            x: 13px; y: 13px; width: 20px; height: 20px; fill: transparent; stroke-width: 1.6px;
+                            stroke: root.screen == "settings" ? #0b0e14 : #d0d5de;
+                            commands: "M 12 8.5 A 3.5 3.5 0 1 0 12 15.5 A 3.5 3.5 0 1 0 12 8.5 M 12 2 L 12 5 M 12 19 L 12 22 M 2 12 L 5 12 M 19 12 L 22 12 M 4.9 4.9 L 7 7 M 17 17 L 19.1 19.1 M 4.9 19.1 L 7 17 M 17 7 L 19.1 4.9 M 12 5 A 7 7 0 1 0 12 19 A 7 7 0 1 0 12 5";
+                        }
                         sta2 := TouchArea { clicked => { if root.screen == "settings" { root.go-home(); } else { root.screen = "settings"; } } mouse-cursor: pointer; }
                     }
                 }
@@ -921,6 +942,27 @@ export component AppWindow inherits Window {
                     }
                     if !root.live-preview : Text { text: "Tip: double-click a channel to watch it fullscreen. Esc comes back here."; color: #ffffff55; font-size: 11px; wrap: word-wrap; }
                     if !root.live-preview : Rectangle { vertical-stretch: 1; }
+                }
+            }
+
+            // ---------------- global search results
+            if root.screen == "search" : ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding-left: 40px; padding-right: 40px; padding-top: 10px; padding-bottom: 40px; spacing: 26px; alignment: start;
+                    Text { text: root.search-status; color: white; font-size: 26px; font-weight: 800; }
+                    if root.search-movies.length > 0 : VerticalLayout { spacing: 12px;
+                        RowTitle { text: "Movies  ·  " + root.search-movies.length; }
+                        Shelf { items: root.search-movies; action: "fav"; open(i) => { root.home-open(7, i); } }
+                    }
+                    if root.search-series.length > 0 : VerticalLayout { spacing: 12px;
+                        RowTitle { text: "Series  ·  " + root.search-series.length; }
+                        Shelf { items: root.search-series; action: "fav"; open(i) => { root.home-open(8, i); } }
+                    }
+                    if root.search-live.length > 0 : VerticalLayout { spacing: 12px;
+                        RowTitle { text: "Channels  ·  " + root.search-live.length; }
+                        Shelf { items: root.search-live; action: "fav"; open(i) => { root.home-open(9, i); } }
+                    }
                 }
             }
 

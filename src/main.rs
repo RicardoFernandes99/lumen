@@ -92,6 +92,8 @@ struct State {
     cat_sel: usize,
     /// grid order: "" (provider order) | newest | rating | az
     sort: String,
+    /// screen to go back to when the global search is cleared
+    search_return: String,
 }
 
 struct Details {
@@ -852,7 +854,17 @@ fn load_xmltv(ui: &AppWindow) {
         s.client.clone()
     }) else { return };
     ui.set_epg_loading(true);
-    bg(ui, move || client.xmltv(), |ui, r| {
+    let key = cache_key();
+    bg(ui, move || {
+        if let Some(g) = home::load_guide(&key) {
+            return Ok(g);
+        }
+        let r = client.xmltv();
+        if let Ok(g) = &r {
+            home::save_guide(&key, g);
+        }
+        r
+    }, |ui, r| {
         ui.set_epg_loading(false);
         with(|s| s.xmltv_loading = false);
         let map = r.unwrap_or_else(|e| {
@@ -988,6 +1000,9 @@ fn set_section(ui: &AppWindow, sec: i32, rows: Vec<ItemData>, urls: Vec<String>)
         3 => ui.set_recent_movies(mr),
         4 => ui.set_top_series(mr),
         5 => ui.set_recent_series(mr),
+        7 => ui.set_search_movies(mr),
+        8 => ui.set_search_series(mr),
+        9 => ui.set_search_live(mr),
         _ => {}
     }
     with(|s| {
@@ -1056,6 +1071,11 @@ fn render_catalog(ui: &AppWindow, cat: &home::Catalog) {
     }
 }
 
+fn cache_key() -> String {
+    with(|s| s.client.as_ref().map(|c| format!("{}|{}", c.acc.server, c.acc.username)).unwrap_or_default())
+}
+
+/// Home data: show the saved catalogue at once (if any), then refresh it from the server.
 fn load_catalog(ui: &AppWindow) {
     let client = with(|s| {
         if s.catalog_loading || s.catalog.is_some() {
@@ -1066,6 +1086,28 @@ fn load_catalog(ui: &AppWindow) {
     });
     let Some(client) = client else { return };
     ui.set_home_loading(true);
+    let key = cache_key();
+    let k2 = key.clone();
+    bg(ui, move || home::load_cache(&k2), move |ui, cached| {
+        if let Some(c) = cached {
+            let cat = Rc::new(c.catalog);
+            with(|s| {
+                s.catalog = Some(cat.clone());
+                s.featured = c.featured.clone();
+            });
+            if ui.get_screen() == "home" {
+                render_catalog(ui, &cat);
+            }
+            if !c.featured.is_empty() {
+                set_hero(ui, c.featured);
+            }
+            ui.set_home_loading(false);
+        }
+        refresh_catalog(ui, client, key);
+    });
+}
+
+fn refresh_catalog(ui: &AppWindow, client: Client, key: String) {
     let c2 = client.clone();
     bg(ui, move || home::fetch(&client), move |ui, r| {
         with(|s| s.catalog_loading = false);
@@ -1079,12 +1121,24 @@ fn load_catalog(ui: &AppWindow) {
                 }
                 // featured banner needs one details call per title: do it after the rows are up
                 let movies = home::Catalog { movies: cat.movies.clone(), ..Default::default() };
-                bg(ui, move || home::featured(&c2, &movies, 8), |ui, list| {
+                let to_save = (*cat).clone();
+                bg(ui, move || {
+                    let f = home::featured(&c2, &movies, 8);
+                    home::save_cache(&home::CacheFile { key, saved: home::now(), catalog: to_save, featured: f.clone() });
+                    f
+                }, |ui, list| {
+                    if list.is_empty() {
+                        return;
+                    }
                     with(|s| s.featured = list.clone());
                     set_hero(ui, list);
                 });
             }
-            Err(e) => ui.set_status(format!("Could not load the catalogue: {e}").into()),
+            Err(e) => {
+                if with(|s| s.catalog.is_none()) {
+                    ui.set_status(format!("Could not load the catalogue: {e}").into());
+                }
+            }
         }
     });
 }
@@ -1129,6 +1183,47 @@ fn go_home(ui: &AppWindow) {
     ui.set_status("".into());
     ui.set_busy(false);
     refresh_home(ui);
+}
+
+/// Top-bar search across movies, series and channels (from the catalogue in memory).
+fn global_search(ui: &AppWindow, q: &str) {
+    let q = q.trim().to_lowercase();
+    if q.chars().count() < 2 {
+        if ui.get_screen() == "search" {
+            let back = with(|s| s.search_return.clone());
+            if back == "browse" { ui.set_screen("browse".into()); } else { go_home(ui); }
+        }
+        return;
+    }
+    if ui.get_screen() != "search" {
+        let cur = ui.get_screen().to_string();
+        with(|s| s.search_return = if cur == "browse" { cur } else { "home".into() });
+        stop_preview(ui);
+        ui.set_screen("search".into());
+    }
+    let Some(cat) = with(|s| s.catalog.clone()) else {
+        ui.set_search_status("The catalogue is still loading…".into());
+        return;
+    };
+    let find = |items: &[Item], n: usize| -> Vec<Item> {
+        let mut hits: Vec<(u8, &Item)> = items
+            .iter()
+            .filter_map(|i| {
+                let name = i.name.to_lowercase();
+                if name.starts_with(&q) { Some((0, i)) } else if name.contains(&q) { Some((1, i)) } else { None }
+            })
+            .collect();
+        hits.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.rating.partial_cmp(&a.1.rating).unwrap_or(std::cmp::Ordering::Equal)));
+        hits.into_iter().take(n).map(|(_, i)| i.clone()).collect()
+    };
+    let lists = [(7, find(&cat.movies, 40)), (8, find(&cat.series, 40)), (9, find(&cat.live, 40))];
+    let total: usize = lists.iter().map(|(_, l)| l.len()).sum();
+    for (sec, list) in lists {
+        let (rows, urls): (Vec<ItemData>, Vec<String>) = with(|s| list.iter().map(|it| item_card(it, &s.lib)).unzip());
+        set_section(ui, sec, rows, urls);
+        with(|s| s.home_items.insert(sec, list));
+    }
+    ui.set_search_status(if total == 0 { format!("Nothing found for “{}”", q) } else { format!("Results for “{}”", q) }.into());
 }
 
 /// Category tile on the home screen -> open that tab on that category.
@@ -1461,7 +1556,7 @@ fn home_open_item(ui: &AppWindow, sec: i32, idx: i32) {
         }
     });
     let Some(item) = item else { return };
-    if sec == 6 {
+    if sec == 6 || item.kind == Kind::Live {
         play_with_ctx(ui, item, None);
     } else {
         open_details(ui, item);
@@ -2079,6 +2174,8 @@ fn main() -> Result<(), slint::PlatformError> {
             with(|s| s.cat_filter = t.to_string());
             render_categories(&w.unwrap());
         });
+        let w = ui.as_weak();
+        ui.on_global_search(move |t| global_search(&w.unwrap(), &t));
         let w = ui.as_weak();
         ui.on_set_sort(move |k| {
             with(|s| s.sort = k.to_string());

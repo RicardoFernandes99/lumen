@@ -2,8 +2,11 @@
 //! featured titles, Top 10s, recently added and the biggest categories.
 
 use crate::xtream::{Category, Client, Item, Kind, VodInfo};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
-#[derive(Default)]
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Catalog {
     pub movies: Vec<Item>,
     pub series: Vec<Item>,
@@ -11,6 +14,66 @@ pub struct Catalog {
     pub series_cats: Vec<Category>,
     pub live_cats: Vec<Category>,
     pub live_count: usize,
+    pub live: Vec<Item>,
+}
+
+// ---------------------------------------------------------------- disk cache
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CacheFile {
+    /// server + username, so another account never sees this cache
+    pub key: String,
+    pub saved: i64,
+    pub catalog: Catalog,
+    pub featured: Vec<(Item, VodInfo)>,
+}
+
+fn cache_dir() -> PathBuf {
+    let d = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("ferrotv");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+pub fn load_cache(key: &str) -> Option<CacheFile> {
+    let bytes = std::fs::read(cache_dir().join("catalog.json")).ok()?;
+    let c: CacheFile = serde_json::from_slice(&bytes).ok()?;
+    (c.key == key && !c.catalog.movies.is_empty()).then_some(c)
+}
+
+pub fn save_cache(c: &CacheFile) {
+    if let Ok(b) = serde_json::to_vec(c) {
+        let p = cache_dir().join("catalog.json");
+        let tmp = p.with_extension("tmp");
+        if std::fs::write(&tmp, b).is_ok() {
+            let _ = std::fs::rename(tmp, p);
+        }
+    }
+}
+
+/// Saved TV guide (XMLTV is big and slow to download): reused for 12 hours.
+pub fn load_guide(key: &str) -> Option<crate::xtream::XmlTv> {
+    #[derive(Deserialize)]
+    struct G { key: String, saved: i64, guide: crate::xtream::XmlTv }
+    let bytes = std::fs::read(cache_dir().join("guide.json")).ok()?;
+    let g: G = serde_json::from_slice(&bytes).ok()?;
+    (g.key == key && now() - g.saved < 12 * 3600).then_some(g.guide)
+}
+
+pub fn save_guide(key: &str, guide: &crate::xtream::XmlTv) {
+    #[derive(Serialize)]
+    struct G<'a> { key: &'a str, saved: i64, guide: &'a crate::xtream::XmlTv }
+    if let Ok(b) = serde_json::to_vec(&G { key, saved: now(), guide }) {
+        let p = cache_dir().join("guide.json");
+        let tmp = p.with_extension("tmp");
+        if std::fs::write(&tmp, b).is_ok() {
+            let _ = std::fs::rename(tmp, p);
+        }
+    }
 }
 
 /// Fetch everything the home screen needs (runs on a background thread).
@@ -37,8 +100,9 @@ pub fn fetch(client: &Client) -> Result<Catalog, String> {
     if movies.is_empty() && series.is_empty() {
         return Err("the server returned no movies or series".into());
     }
-    let live_count = live.join().ok().and_then(|r| r.ok()).map(|v| v.len()).unwrap_or(0);
-    Ok(Catalog { movies, series, movie_cats, series_cats, live_cats, live_count })
+    let live: Vec<Item> = live.join().ok().and_then(|r| r.ok()).unwrap_or_default();
+    let live_count = live.len();
+    Ok(Catalog { movies, series, movie_cats, series_cats, live_cats, live_count, live })
 }
 
 /// Newest first (by "added" / "last_modified").
