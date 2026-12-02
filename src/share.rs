@@ -15,6 +15,10 @@ pub struct Payload {
     pub os_key: String,
     pub subdl_key: String,
     pub langs: Vec<String>,
+    /// favourite category ids per tab ("live" | "movies" | "series")
+    pub fav_cats: std::collections::BTreeMap<String, Vec<String>>,
+    /// My list as "kind:id" keys (e.g. "live:123", "movie:45", "series:6")
+    pub favs: Vec<String>,
 }
 
 pub fn link(p: &Payload) -> String {
@@ -60,6 +64,9 @@ mod tests {
         assert!(l.starts_with("lumen://login?d="));
         assert_eq!(parse(&l), Some(p));
         assert!(parse("lumen://login?d=@@@").is_none());
+        // links made before favourites were added still parse
+        let old = format!("lumen://login?d={}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"v":1,"server":"s","user":"u","pass":"p","os_key":"","subdl_key":"","langs":[]}"#));
+        assert_eq!(parse(&old).map(|p| p.user), Some("u".into()));
     }
 }
 
@@ -68,7 +75,9 @@ mod qr_tests {
     #[test]
     fn makes_image() {
         let p = super::Payload { v: 1, server: "http://example.com:8080".into(), user: "u".repeat(10), pass: "p".repeat(10),
-            os_key: "k".repeat(32), subdl_key: "s".repeat(40), langs: vec!["pt-PT".into(), "pt-BR".into(), "en".into()] };
+            os_key: "k".repeat(32), subdl_key: "s".repeat(40), langs: vec!["pt-PT".into(), "pt-BR".into(), "en".into()],
+            fav_cats: ["live", "movies", "series"].iter().map(|t| (t.to_string(), (100..110).map(|i| i.to_string()).collect())).collect(),
+            favs: (0..60).map(|i| format!("movie:{}", 100000 + i)).collect() };
         let l = super::link(&p);
         assert!(super::qr_image(&l, 6).is_some(), "len {}", l.len());
     }

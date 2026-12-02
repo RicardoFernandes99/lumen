@@ -54,7 +54,7 @@ struct State {
     /// screen to go back to when playback stops
     return_to: String,
     // home rows: continue watching (0) and favourites (1)
-    home_entries: [Vec<Entry>; 2],
+    home_entries: [Vec<Entry>; 3], // continue, favourite titles, favourite channels
     /// (section, model, image key per row) for every home row, to fill in posters as they load
     home_models: Vec<(i32, Rc<VecModel<ItemData>>, Vec<String>)>,
     catalog: Option<Rc<home::Catalog>>,
@@ -182,17 +182,13 @@ fn load_tab(ui: &AppWindow, tab: &str) {
         ui.set_screen("browse".into());
         ui.set_in_series(false);
         ui.set_search("".into());
-        ui.set_categories(model(vec![CategoryData { id: "fav".into(), name: "My list".into(), count: "".into() }]));
-        ui.set_selected_category(0);
         ui.set_busy(false);
         with(|s| {
             s.tab = None;
             s.series = None;
             s.filter.clear();
-            s.gen += 1;
-            s.items = s.lib.favourites.iter().map(|e| e.to_item()).collect();
         });
-        refresh_items(ui);
+        render_mylist(ui, 0);
         return;
     }
     let kind = kind_of(tab);
@@ -240,6 +236,58 @@ fn load_tab(ui: &AppWindow, tab: &str) {
     });
 }
 
+/// My list: All / Channels / Movies / Series groups (shown as pills), with counts.
+fn render_mylist(ui: &AppWindow, sel: usize) {
+    const GROUPS: [(&str, &str, &[&str]); 4] = [
+        ("all", "All", &[]),
+        ("live", "Channels", &["live"]),
+        ("movie", "Movies", &["movie"]),
+        ("series", "Series", &["series", "episode"]),
+    ];
+    let sel = sel.min(GROUPS.len() - 1);
+    let rows: Vec<CategoryData> = with(|s| {
+        s.gen += 1;
+        s.cat_sel = sel;
+        s.cat_view = (0..GROUPS.len()).collect();
+        let favs = &s.lib.favourites;
+        let pick = |kinds: &[&str], k: &str| kinds.is_empty() || kinds.contains(&k);
+        s.items = favs.iter().filter(|e| pick(GROUPS[sel].2, &e.kind)).map(|e| e.to_item()).collect();
+        GROUPS
+            .iter()
+            .map(|(id, name, kinds)| {
+                let n = favs.iter().filter(|e| pick(kinds, &e.kind)).count();
+                CategoryData { id: (*id).into(), name: (*name).into(), count: n.to_string().into(), fav: false }
+            })
+            .collect()
+    });
+    ui.set_categories(model(rows));
+    ui.set_selected_category(sel as i32);
+    refresh_items(ui);
+}
+
+fn cat_tab(k: Option<Kind>) -> &'static str {
+    match k {
+        Some(Kind::Live) => "live",
+        Some(Kind::Series) => "series",
+        _ => "movies",
+    }
+}
+
+/// ★ on a category row (index into the shown list): save / unsave it and re-pin.
+fn toggle_fav_category(ui: &AppWindow, shown: i32) {
+    let r = with(|s| {
+        let i = *s.cat_view.get(shown as usize)?;
+        let c = s.categories.get(i)?.clone();
+        if c.id.is_empty() { return None; }
+        let on = s.lib.toggle_fav_cat(cat_tab(s.tab), &c.id, &c.name);
+        s.lib.save();
+        Some((on, c.name))
+    });
+    let Some((on, name)) = r else { return };
+    render_categories(ui);
+    ui.set_status(if on { format!("Pinned \"{name}\" to the top") } else { format!("Unpinned \"{name}\"") }.into());
+}
+
 /// Category column: names + title counts (from the catalogue), filtered by the category search.
 fn render_categories(ui: &AppWindow) {
     let (rows, sel) = with(|s| {
@@ -256,14 +304,24 @@ fn render_categories(ui: &AppWindow) {
             }
         }
         let total = items.map(|i| i.len()).unwrap_or(0);
-        s.cat_view = (0..s.categories.len()).filter(|&i| f.is_empty() || s.categories[i].name.to_lowercase().contains(&f)).collect();
+        let tab = cat_tab(s.tab);
+        let mut view: Vec<usize> = (0..s.categories.len()).filter(|&i| f.is_empty() || s.categories[i].name.to_lowercase().contains(&f)).collect();
+        // "All …" stays first, then favourites (in the order saved), then the rest
+        let lib = &s.lib;
+        let cats = &s.categories;
+        view.sort_by_key(|&i| {
+            let c = &cats[i];
+            if c.id.is_empty() { (0, 0) } else { lib.fav_cat_pos(tab, &c.id, &c.name).map(|p| (1, p)).unwrap_or((2, 0)) }
+        });
+        s.cat_view = view;
         let rows: Vec<CategoryData> = s
             .cat_view
             .iter()
             .map(|&i| {
                 let c = &s.categories[i];
                 let n = if c.id.is_empty() { total } else { counts.get(c.id.as_str()).copied().unwrap_or(0) };
-                CategoryData { id: c.id.clone().into(), name: c.name.clone().into(), count: if items.is_some() { n.to_string() } else { String::new() }.into() }
+                CategoryData { id: c.id.clone().into(), name: c.name.clone().into(), count: if items.is_some() { n.to_string() } else { String::new() }.into(),
+                               fav: !c.id.is_empty() && s.lib.is_fav_cat(tab, &c.id, &c.name) }
             })
             .collect();
         let sel = s.cat_view.iter().position(|&i| i == s.cat_sel).map(|p| p as i32).unwrap_or(-1);
@@ -274,6 +332,10 @@ fn render_categories(ui: &AppWindow) {
 }
 
 fn load_category(ui: &AppWindow, idx: i32) {
+    if ui.get_tab() == "mylist" {
+        render_mylist(ui, idx.max(0) as usize);
+        return;
+    }
     with(|s| s.cat_sel = idx.max(0) as usize);
     let shown_idx = with(|s| s.cat_view.iter().position(|&i| i == idx.max(0) as usize).map(|p| p as i32).unwrap_or(-1));
     ui.set_selected_category(shown_idx);
@@ -1022,6 +1084,7 @@ fn set_section(ui: &AppWindow, sec: i32, rows: Vec<ItemData>, urls: Vec<String>)
         7 => ui.set_search_movies(mr),
         8 => ui.set_search_series(mr),
         9 => ui.set_search_live(mr),
+        10 => ui.set_fav_channels(mr),
         _ => {}
     }
     with(|s| {
@@ -1039,20 +1102,21 @@ fn fmt_count(n: usize) -> String {
 }
 
 fn refresh_home(ui: &AppWindow) {
-    let (cont, favs) = with(|s| (s.lib.continue_watching(), s.lib.favourites.clone()));
-    for (i, list) in [&cont, &favs].into_iter().enumerate() {
+    let (cont, all_favs) = with(|s| (s.lib.continue_watching(), s.lib.favourites.clone()));
+    let (chans, favs): (Vec<Entry>, Vec<Entry>) = all_favs.into_iter().partition(|e| e.kind == "live");
+    for (i, list) in [&cont, &favs, &chans].into_iter().enumerate() {
         let (rows, urls): (Vec<ItemData>, Vec<String>) = list
             .iter()
             .map(|e| {
                 let (mut d, u) = entry_card(e, i == 0);
-                d.fav = i == 1;
+                d.fav = i >= 1;
                 (d, u)
             })
             .unzip();
-        set_section(ui, i as i32, rows, urls);
+        set_section(ui, if i == 2 { 10 } else { i as i32 }, rows, urls);
     }
-    ui.set_mylist_count(format!("{} saved", favs.len()).into());
-    with(|s| s.home_entries = [cont, favs]);
+    ui.set_mylist_count(format!("{} saved", favs.len() + chans.len()).into());
+    with(|s| s.home_entries = [cont, favs, chans]);
     match with(|s| s.catalog.clone()) {
         Some(cat) => render_catalog(ui, &cat),
         None => load_catalog(ui),
@@ -1515,9 +1579,7 @@ fn details_back(ui: &AppWindow) {
 
 /// Click on a home card. row 0 = continue watching, 1 = favourites.
 fn home_open(ui: &AppWindow, row: i32, idx: i32) {
-    if row >= 2 {
-        return home_open_item(ui, row, idx);
-    }
+    let row = if row == 10 { 2 } else if row >= 2 { return home_open_item(ui, row, idx) } else { row };
     let Some(e) = with(|s| s.home_entries.get(row as usize).and_then(|l| l.get(idx as usize)).cloned()) else { return };
     match e.kind.as_str() {
         "episode" => {
@@ -1609,11 +1671,15 @@ fn toggle_fav_row(ui: &AppWindow, row: i32) {
             m.set_row_data(row as usize, d);
         }
     }
+    if ui.get_tab() == "mylist" && !on {
+        render_mylist(ui, with(|s| s.cat_sel));
+    }
     ui.set_status(if on { format!("Added \"{}\" to favourites", item.name) } else { format!("Removed \"{}\" from favourites", item.name) }.into());
 }
 
-fn home_unfav(ui: &AppWindow, idx: i32) {
-    let e = with(|s| s.home_entries[1].get(idx as usize).cloned());
+fn home_unfav(ui: &AppWindow, row: i32, idx: i32) {
+    let list = if row == 10 { 2 } else { 1 };
+    let e = with(|s| s.home_entries[list].get(idx as usize).cloned());
     if let Some(e) = e {
         with(|s| {
             s.lib.toggle_fav(e);
@@ -2418,6 +2484,8 @@ fn main() -> Result<(), slint::PlatformError> {
                     os_key: s.cfg.opensubtitles_key.clone(),
                     subdl_key: s.cfg.subdl_key.clone(),
                     langs: s.cfg.sub_langs.clone(),
+                    fav_cats: s.lib.fav_categories.iter().map(|(t, l)| (t.clone(), l.iter().map(|c| c.id.clone()).collect())).collect(),
+                    favs: s.lib.favourites.iter().map(|e| format!("{}:{}", e.kind, e.id)).collect(),
                 }
             });
             if let Some(img) = share::qr_image(&share::link(&p), 6) {
@@ -2476,6 +2544,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let w = ui.as_weak();
         ui.on_toggle_fav(move |i| toggle_fav_row(&w.unwrap(), i));
         let w = ui.as_weak();
+        ui.on_toggle_fav_category(move |i| toggle_fav_category(&w.unwrap(), i));
+        let w = ui.as_weak();
         ui.on_go_home(move || go_home(&w.unwrap()));
         let w = ui.as_weak();
         ui.on_home_open(move |r, i| home_open(&w.unwrap(), r, i));
@@ -2497,7 +2567,7 @@ fn main() -> Result<(), slint::PlatformError> {
             render_details(&w.unwrap());
         });
         let w = ui.as_weak();
-        ui.on_home_unfav(move |i| home_unfav(&w.unwrap(), i));
+        ui.on_home_unfav(move |r, i| home_unfav(&w.unwrap(), r, i));
         let w = ui.as_weak();
         ui.on_home_forget(move |i| home_forget(&w.unwrap(), i));
         let w = ui.as_weak();

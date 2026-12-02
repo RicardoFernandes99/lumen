@@ -3,6 +3,7 @@
 
 use crate::xtream::{Item, Kind};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// A movie, an episode (one entry per series: the last one watched), a live channel or a series.
@@ -87,6 +88,16 @@ pub fn kind_str(k: Kind) -> &'static str {
 pub struct Library {
     pub history: Vec<Entry>,
     pub favourites: Vec<Entry>,
+    /// favourite categories per tab ("live" | "movies" | "series"), in the order they were added
+    pub fav_categories: BTreeMap<String, Vec<FavCat>>,
+}
+
+/// A favourite category: matched by id, or by name if the provider renumbered its categories.
+#[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct FavCat {
+    pub id: String,
+    pub name: String,
 }
 
 fn path() -> PathBuf {
@@ -144,6 +155,26 @@ impl Library {
         self.history.retain(|h| h.key() != key);
     }
 
+    pub fn is_fav_cat(&self, tab: &str, id: &str, name: &str) -> bool {
+        self.fav_cat_pos(tab, id, name).is_some()
+    }
+    /// Position in the favourites order (used to pin them at the top in that order).
+    pub fn fav_cat_pos(&self, tab: &str, id: &str, name: &str) -> Option<usize> {
+        let list = self.fav_categories.get(tab)?;
+        list.iter().position(|c| c.id == id).or_else(|| list.iter().position(|c| !name.is_empty() && c.name == name))
+    }
+    /// Returns true if the category is now a favourite.
+    pub fn toggle_fav_cat(&mut self, tab: &str, id: &str, name: &str) -> bool {
+        let list = self.fav_categories.entry(tab.to_string()).or_default();
+        let before = list.len();
+        list.retain(|c| c.id != id && !(!name.is_empty() && c.name == name));
+        if list.len() != before {
+            return false;
+        }
+        list.push(FavCat { id: id.into(), name: name.into() });
+        true
+    }
+
     pub fn is_fav(&self, kind: &str, id: &str) -> bool {
         self.favourites.iter().any(|f| f.kind == kind && f.id == id)
     }
@@ -182,6 +213,11 @@ mod tests {
         lib.record(movie);
         assert_eq!(lib.continue_watching().len(), 1); // 30s is too little to list
         assert!(lib.toggle_fav(Entry { kind: "movie".into(), id: "m".into(), ..Default::default() }));
+        assert!(lib.toggle_fav_cat("live", "5", "Sport"));
+        assert!(lib.is_fav_cat("live", "99", "Sport")); // renumbered: matched by name
+        assert!(!lib.is_fav_cat("movies", "5", "Sport"));
+        assert!(!lib.toggle_fav_cat("live", "99", "Sport"));
+        assert!(!lib.is_fav_cat("live", "5", "Sport"));
         assert!(lib.is_fav("movie", "m"));
         assert!(!lib.toggle_fav(Entry { kind: "movie".into(), id: "m".into(), ..Default::default() }));
     }

@@ -1,6 +1,6 @@
 import { Button, LineEdit, ListView, Slider, ScrollView, Spinner } from "std-widgets.slint";
 
-export struct CategoryData { id: string, name: string, count: string }
+export struct CategoryData { id: string, name: string, count: string, fav: bool }
 export struct ItemData { name: string, detail: string, kind: string, image: image, has-image: bool, fav: bool, progress: float, sub: string }
 export struct SubData { provider: string, lang: string, release: string, extra: string, header: string }
 export struct ProviderData { name: string, count: int }
@@ -610,6 +610,7 @@ export component AppWindow inherits Window {
     in property <int> selected-season;
     callback select-tab(string);
     callback select-category(int);
+    callback toggle-fav-category(int);
     in-out property <string> cat-search;
     in-out property <string> sort: "";
     callback cat-search-changed(string);
@@ -660,9 +661,10 @@ export component AppWindow inherits Window {
     callback details-back();
     in property <[ItemData]> continue-items;
     in property <[ItemData]> fav-items;
+    in property <[ItemData]> fav-channels;
     callback go-home();
     callback home-open(int, int);
-    callback home-unfav(int);
+    callback home-unfav(int, int); // row (1 = titles, 10 = channels), index
     callback home-forget(int);
     callback search-changed(string);
     callback select-season(int);
@@ -884,12 +886,20 @@ export component AppWindow inherits Window {
                                 border-radius: 9px;
                                 background: i == root.selected-category ? #ffffff14 : (cta.has-hover ? #ffffff0a : transparent);
                                 Rectangle { x: 0; y: 9px; width: 3px; height: 18px; border-radius: 2px; background: i == root.selected-category ? Theme.accent : transparent; }
-                                Text { x: 14px; width: parent.width - 70px; text: c.name;
+                                Text { x: 14px; width: parent.width - 96px; text: c.name;
                                        color: i == root.selected-category ? white : (cta.has-hover ? Theme.text : #aab2c2);
                                        font-size: 13px; font-weight: i == root.selected-category ? 700 : 400; vertical-alignment: center; overflow: elide; }
-                                if c.count != "" : Text { x: parent.width - 58px; width: 46px; text: c.count; color: #ffffff55; font-size: 11px;
+                                if c.count != "" : Text { x: parent.width - 84px; width: 46px; text: c.count; color: #ffffff55; font-size: 11px;
                                        horizontal-alignment: right; vertical-alignment: center; }
                                 cta := TouchArea { clicked => { root.select-category(i); } mouse-cursor: pointer; }
+                                // ★ favourite: shown on hover, stays filled when saved ("All …" has no id, no star)
+                                if c.id != "" : Rectangle {
+                                    x: parent.width - 32px; width: 26px; height: parent.height;
+                                    Text { text: "★"; font-size: 14px; horizontal-alignment: center; vertical-alignment: center;
+                                           color: c.fav ? Theme.accent : (fsta.has-hover ? white : #ffffff70);
+                                           visible: c.fav || cta.has-hover || fsta.has-hover; }
+                                    fsta := TouchArea { clicked => { root.toggle-fav-category(i); } mouse-cursor: pointer; }
+                                }
                             }
                         }
                     }
@@ -927,6 +937,10 @@ export component AppWindow inherits Window {
                     text <=> root.search;
                     edited(t) => { root.search-changed(t); }
                 }
+            }
+            if root.tab == "mylist" && !root.in-series : HorizontalLayout {
+                padding-left: 28px; padding-right: 28px; padding-bottom: 10px; spacing: 6px; alignment: start;
+                for c[i] in root.categories : Pill { label: c.count == "" ? c.name : c.name + "  " + c.count; active: i == root.selected-category; clicked => { root.select-category(i); } }
             }
             if root.in-series : HorizontalLayout {
                 padding-left: 28px; padding-right: 28px; padding-bottom: 10px; spacing: 6px; alignment: start;
@@ -1300,9 +1314,13 @@ export component AppWindow inherits Window {
                         RowTitle { text: "Browse series by category"; }
                         CatShelf { tiles: root.series-cats; open(i) => { root.home-cat("series", i); } }
                     }
+                    if root.fav-channels.length > 0 : VerticalLayout { spacing: 12px;
+                        RowTitle { text: "My channels"; }
+                        Shelf { items: root.fav-channels; action: "fav"; open(i) => { root.home-open(10, i); } act(i) => { root.home-unfav(10, i); } }
+                    }
                     if root.fav-items.length > 0 : VerticalLayout { spacing: 12px;
                         RowTitle { text: "My list"; }
-                        Shelf { items: root.fav-items; action: "fav"; open(i) => { root.home-open(1, i); } act(i) => { root.home-unfav(i); } }
+                        Shelf { items: root.fav-items; action: "fav"; open(i) => { root.home-open(1, i); } act(i) => { root.home-unfav(1, i); } }
                     }
                 }
             }
