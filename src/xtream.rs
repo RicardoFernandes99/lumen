@@ -220,6 +220,10 @@ impl Client {
                 _ => (s(it, "series_id"), String::new(), s(it, "releaseDate")),
             };
             let raw = s(it, "name");
+            // providers put fake "##### MEO #####" entries in channel lists as headings
+            if kind == Kind::Live && raw.trim_start().starts_with("##") {
+                continue;
+            }
             let date = s(it, "releaseDate");
             let added: i64 = match kind {
                 Kind::Series => s(it, "last_modified").parse().unwrap_or(0),

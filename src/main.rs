@@ -74,6 +74,10 @@ struct State {
     track_count: i64,
     last_track_refresh: Option<Instant>,
     subs_lifted: bool,
+    /// online subtitle panel: provider filter ("" = all), sort ("best" | "popular"), visible rows -> sub_results index
+    sub_filter: String,
+    sub_sort: String,
+    sub_view: Vec<usize>,
 }
 
 struct Details {
@@ -539,6 +543,7 @@ fn start_playback(ui: &AppWindow, url: &str, title: &str, item: Item, series_nam
     ui.set_sub_match(tmdb.as_ref().map(|t| format!("✓ Exact match by TMDB id {t}")).unwrap_or_default().into());
 
     ui.set_online_hint("".into());
+    refresh_player_langs(ui);
     ui.set_sub_delay_text("0.0 s".into());
     ui.set_tracks_open(false);
     ui.set_audio_tracks(model(vec![]));
@@ -1345,7 +1350,7 @@ fn track_rows(tracks: &[Track], kind: &str) -> Vec<TrackData> {
         .map(|t| {
             let mut label = lang_name(&t.lang);
             if !t.title.is_empty() && !t.title.eq_ignore_ascii_case(&label) {
-                label = format!("{label} · {}", t.title);
+                label = format!("{label} ({})", t.title);
             }
             if !t.lang.is_empty() {
                 label = format!("{label} ({})", t.lang);
@@ -1457,26 +1462,7 @@ fn sub_search(ui: &AppWindow, manual: bool) {
     let q2 = q.clone();
     bg(ui, move || subs::search_all(&os_key, &subdl_key, &q2), move |ui, (results, errors)| {
         ui.set_sub_busy(false);
-        let rows: Vec<SubData> = results
-            .iter()
-            .map(|r| SubData {
-                provider: r.provider.into(),
-                lang: r.lang.clone().into(),
-                release: r.release.clone().into(),
-                extra: {
-                    let mut e = Vec::new();
-                    if r.downloads > 0 {
-                        e.push(format!("{} downloads", r.downloads));
-                    }
-                    if r.hearing_impaired {
-                        e.push("SDH".into());
-                    }
-                    e.join(" · ")
-                }
-                .into(),
-            })
-            .collect();
-        let count = rows.len();
+        let count = results.len();
         let mut per_lang: Vec<(String, usize)> = Vec::new();
         for r in &results {
             match per_lang.iter_mut().find(|(l, _)| *l == r.lang) {
@@ -1485,21 +1471,110 @@ fn sub_search(ui: &AppWindow, manual: bool) {
             }
         }
         let summary = per_lang.iter().map(|(l, n)| format!("{l}: {n}")).collect::<Vec<_>>().join(", ");
-        let mut status = if count == 0 { "No subtitles found for these languages.".to_string() } else { format!("{count} found ({summary}). Click one to load it.") };
+        let mut status = if count == 0 { "No subtitles found for these languages.".to_string() } else { format!("{count} found ({summary})") };
         if !errors.is_empty() {
-            status.push_str(&format!("\n{}", errors.join("\n")));
+            status.push_str(&format!("  ·  {}", errors.join("  ·  ")));
         }
         ui.set_sub_status(status.into());
         if !manual && count > 0 {
             ui.set_online_hint(format!("No built-in subtitles in your languages · {count} found online").into());
         }
-        ui.set_sub_results(model(rows));
-        with(|s| s.sub_results = results);
+        with(|s| {
+            s.sub_results = results;
+            s.sub_filter.clear();
+        });
+        render_subs(ui);
     });
 }
 
+/// Fill the online panel from the last results, applying provider filter + sort, grouped by language.
+fn render_subs(ui: &AppWindow) {
+    let (rows, providers, filter, sort) = with(|s| {
+        let lang_rank = |l: &str| s.cfg.sub_langs.iter().position(|c| c.eq_ignore_ascii_case(l)).unwrap_or(99);
+        let mut idx: Vec<usize> = (0..s.sub_results.len())
+            .filter(|&i| s.sub_filter.is_empty() || s.sub_results[i].provider == s.sub_filter)
+            .collect();
+        // results come best-match first from the search; keep that order inside a language unless "popular"
+        idx.sort_by(|&a, &b| {
+            let (ra, rb) = (&s.sub_results[a], &s.sub_results[b]);
+            lang_rank(&ra.lang).cmp(&lang_rank(&rb.lang)).then_with(|| {
+                if s.sub_sort == "popular" { rb.downloads.cmp(&ra.downloads) } else { a.cmp(&b) }
+            })
+        });
+        let mut rows = Vec::new();
+        let mut last = String::new();
+        for &i in &idx {
+            let r = &s.sub_results[i];
+            let header = if r.lang != last {
+                let n = idx.iter().filter(|&&j| s.sub_results[j].lang == r.lang).count();
+                last = r.lang.clone();
+                format!("{}  ·  {n}", r.lang.to_uppercase())
+            } else {
+                String::new()
+            };
+            let mut extra = vec![r.provider.to_string()];
+            if r.downloads > 0 {
+                extra.push(format!("{} downloads", r.downloads));
+            }
+            if r.hearing_impaired {
+                extra.push("SDH".into());
+            }
+            rows.push(SubData { provider: r.provider.into(), lang: r.lang.clone().into(), release: r.release.clone().into(), extra: extra.join("  ·  ").into(), header: header.into() });
+        }
+        let mut providers = vec![ProviderData { name: "All".into(), count: s.sub_results.len() as i32 }];
+        for r in &s.sub_results {
+            match providers.iter_mut().find(|p| p.name == r.provider) {
+                Some(p) => p.count += 1,
+                None => providers.push(ProviderData { name: r.provider.into(), count: 1 }),
+            }
+        }
+        s.sub_view = idx;
+        (rows, providers, s.sub_filter.clone(), s.sub_sort.clone())
+    });
+    ui.set_sub_results(model(rows));
+    ui.set_sub_providers(model(providers));
+    ui.set_sub_filter(if filter.is_empty() { "All".into() } else { filter.into() });
+    ui.set_sub_sort(if sort.is_empty() { "best".into() } else { sort.into() });
+}
+
+/// Language chips in the online panel: toggle + save + search again.
+fn refresh_player_langs(ui: &AppWindow) {
+    let rows = with(|s| {
+        LANGUAGES
+            .iter()
+            .map(|l| LangData {
+                code: l.code.into(),
+                name: l.name.into(),
+                order: s.cfg.sub_langs.iter().position(|c| c == l.code).map(|p| p as i32 + 1).unwrap_or(0),
+            })
+            .collect::<Vec<_>>()
+    });
+    ui.set_player_langs(model(rows));
+}
+
+fn sub_lang_toggle(ui: &AppWindow, i: i32) {
+    let Some(l) = LANGUAGES.get(i as usize) else { return };
+    with(|s| {
+        if let Some(p) = s.cfg.sub_langs.iter().position(|c| c == l.code) {
+            if s.cfg.sub_langs.len() > 1 {
+                s.cfg.sub_langs.remove(p);
+            }
+        } else {
+            s.cfg.sub_langs.push(l.code.to_string());
+        }
+        s.settings_langs = s.cfg.sub_langs.clone();
+        s.cfg.save();
+    });
+    refresh_player_langs(ui);
+    refresh_langs(ui);
+    sub_search(ui, true);
+}
+
 fn sub_pick(ui: &AppWindow, idx: i32) {
-    let (os_key, r, q) = with(|s| (s.cfg.opensubtitles_key.clone(), s.sub_results.get(idx as usize).cloned(), s.sub_query.clone()));
+    let (os_key, r, q) = with(|s| {
+        let real = s.sub_view.get(idx as usize).copied();
+        (s.cfg.opensubtitles_key.clone(), real.and_then(|i| s.sub_results.get(i).cloned()), s.sub_query.clone())
+    });
     let Some(r) = r else { return };
     ui.set_sub_busy(true);
     ui.set_sub_status(format!("Downloading {} subtitle…", r.lang).into());
@@ -1874,6 +1949,18 @@ fn main() -> Result<(), slint::PlatformError> {
             let ui = w.unwrap();
             ui.set_active_sub("".into());
             ui.set_sub_status("Subtitles off".into());
+        });
+        let w = ui.as_weak();
+        ui.on_sub_lang_toggle(move |i| sub_lang_toggle(&w.unwrap(), i));
+        let w = ui.as_weak();
+        ui.on_sub_set_filter(move |f| {
+            with(|s| s.sub_filter = if f == "All" { String::new() } else { f.to_string() });
+            render_subs(&w.unwrap());
+        });
+        let w = ui.as_weak();
+        ui.on_sub_set_sort(move |f| {
+            with(|s| s.sub_sort = f.to_string());
+            render_subs(&w.unwrap());
         });
         let w = ui.as_weak();
         ui.on_select_audio(move |id| select_track(&w.unwrap(), "audio", id));
