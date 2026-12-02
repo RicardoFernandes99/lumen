@@ -673,6 +673,8 @@ export component AppWindow inherits Window {
     callback open-settings();
     in-out property <string> settings-section: "general";
     in property <string> pref-start: "home";
+    in property <string> pref-hwmode: "auto";
+    in property <string> hw-status;
     in property <bool> pref-awake;
     in property <bool> pref-autonext;
     in property <bool> pref-deint;
@@ -1370,8 +1372,11 @@ export component AppWindow inherits Window {
                         if root.settings-section == "video" : VerticalLayout { spacing: 10px;
                             GroupTitle { text: "DECODING"; }
                             SetCard {
-                                SetRow { label: "Hardware decoder"; desc: "GPU helps with 4K / HEVC. On normal 1080p the CPU is usually lighter. Switch to CPU if the picture glitches.";
-                                    Seg { labels: ["CPU", "GPU"]; selected: root.pref-hwdec ? 1 : 0; pick(i) => { root.set-pref("hwdec", i == 1 ? "1" : "0"); } } }
+                                SetRow { label: "Hardware decoder";
+                                    desc: root.hw-status != "" ? "Auto picks per video: CPU for normal streams, GPU for HEVC, 4K, 10-bit/HDR or when the CPU drops frames. " + root.hw-status + "."
+                                        : "Auto picks per video: CPU for normal streams, GPU for HEVC, 4K, 10-bit/HDR or when the CPU drops frames.";
+                                    Seg { labels: ["Auto", "CPU", "GPU"]; selected: root.pref-hwmode == "cpu" ? 1 : root.pref-hwmode == "gpu" ? 2 : 0;
+                                          pick(i) => { root.set-pref("hwdec", i == 1 ? "cpu" : i == 2 ? "gpu" : "auto"); } } }
                                 SetRow { last: true; label: "Deinterlace live TV"; desc: "For 1080i / 576i channels (only applied when the stream is interlaced)";
                                     Toggle { on: root.pref-deint; toggled => { root.set-pref("deint", root.pref-deint ? "0" : "1"); } } }
                             }

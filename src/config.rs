@@ -16,8 +16,10 @@ pub struct Config {
     pub subdl_key: String,
     /// Our own language codes (see `LANGUAGES`), in priority order.
     pub sub_langs: Vec<String>,
-    /// GPU decoding (copy-back + yuv420p conversion, see mpv.rs)
+    /// GPU decoding (copy-back + yuv420p conversion, see mpv.rs) — old on/off, kept for old config files
     pub hwdec: bool,
+    /// decoder: "auto" (CPU, GPU for heavy streams) | "cpu" | "gpu"
+    pub hwdec_mode: String,
     /// subtitle size, 1.0 = normal
     pub sub_scale: f32,
     /// preferred audio language code ("" = the stream's default)
@@ -48,6 +50,7 @@ impl Default for Config {
             subdl_key: String::new(),
             sub_langs: vec!["pt-PT".into(), "pt-BR".into(), "en".into()],
             hwdec: false,
+            hwdec_mode: "auto".into(),
             sub_scale: 1.0,
             audio_lang: String::new(),
             start_page: "home".into(),

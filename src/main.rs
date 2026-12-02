@@ -75,6 +75,10 @@ struct State {
     track_count: i64,
     last_track_refresh: Option<Instant>,
     subs_lifted: bool,
+    /// decoder "auto": decision made for the current file, GPU in use, dropped frames seen on the CPU
+    hw_decided: bool,
+    hw_on: bool,
+    hw_reason: String,
     /// online subtitle panel: provider filter ("" = all), sort ("best" | "popular"), visible rows -> sub_results index
     sub_filter: String,
     sub_sort: String,
@@ -696,6 +700,16 @@ fn load_url(ui: &AppWindow, url: &str) {
     MPV.with(|m| {
         if let Some(m) = m.borrow().as_ref() {
             m.set_property("pause", "no");
+            let auto = with(|s| {
+                s.hw_decided = false;
+                s.hw_reason.clear();
+                let auto = s.cfg.hwdec_mode == "auto";
+                if auto { s.hw_on = false; }
+                auto
+            });
+            if auto && std::env::var("FERRO_HWDEC").is_err() {
+                set_hw(m, false);
+            }
             let (at, langs, subs_on) = with(|s| (s.resume_at, s.cfg.sub_langs.clone(), s.cfg.subs_default));
             m.set_property("slang", &mpv_slang(&langs));
             m.set_property("sid", if subs_on { "auto" } else { "no" });
@@ -1631,6 +1645,7 @@ fn tick(ui: &AppWindow) {
     }
     progress_tick();
     tracks_tick(ui);
+    auto_decoder_tick();
     MPV.with(|m| {
         let m = m.borrow();
         let Some(m) = m.as_ref() else { return };
@@ -2023,6 +2038,52 @@ fn sub_load_local(ui: &AppWindow) {
 
 // ------------------------------------------------------------------ settings
 
+fn set_hw(m: &mpv::Mpv, on: bool) {
+    m.set_property("hwdec", if on { "auto-copy" } else { "no" });
+    // NV12 from the GPU renders badly through our GL context: convert (see HANDOFF)
+    m.set_property("vf", if on { "format=yuv420p" } else { "" });
+}
+
+/// Decoder "auto": start on the CPU; move to the GPU for heavy streams or when the CPU drops frames.
+fn auto_decoder_tick() {
+    let (mode, decided, on) = with(|s| (s.cfg.hwdec_mode.clone(), s.hw_decided, s.hw_on));
+    if mode != "auto" || std::env::var("FERRO_HWDEC").is_ok() {
+        return;
+    }
+    MPV.with(|m| {
+        let m = m.borrow();
+        let Some(m) = m.as_ref() else { return };
+        let w = m.get_f64("video-params/w").unwrap_or(0.0);
+        if w <= 0.0 {
+            return; // video not known yet
+        }
+        if !decided {
+            let codec = m.get_string("video-format").unwrap_or_default().to_lowercase();
+            let pix = m.get_string("video-params/pixelformat").unwrap_or_default().to_lowercase();
+            let gamma = m.get_string("video-params/gamma").unwrap_or_default().to_lowercase();
+            let h = m.get_f64("video-params/h").unwrap_or(0.0);
+            let heavy_codec = ["hevc", "h265", "av1", "vp9"].iter().any(|c| codec.contains(c));
+            let big = w > 1920.0 || h > 1088.0;
+            let deep = pix.contains("10") || pix.contains("12") || gamma == "pq" || gamma == "hlg";
+            let reason = if heavy_codec { codec.to_uppercase() } else if big { format!("{}p", h as i64) } else if deep { "10-bit/HDR".into() } else { String::new() };
+            with(|s| s.hw_decided = true);
+            if !reason.is_empty() && !on {
+                set_hw(m, true);
+                with(|s| { s.hw_on = true; s.hw_reason = reason; });
+            }
+            return;
+        }
+        // still on the CPU: switch if it can't keep up
+        if !on {
+            let dropped = m.get_f64("decoder-frame-drop-count").unwrap_or(0.0) + m.get_f64("frame-drop-count").unwrap_or(0.0);
+            if dropped >= 25.0 {
+                set_hw(m, true);
+                with(|s| { s.hw_on = true; s.hw_reason = "dropped frames on the CPU".into(); });
+            }
+        }
+    });
+}
+
 /// Reset Windows' idle timers so the screen saver / sleep don't kick in during playback.
 fn keep_awake() {
     #[cfg(windows)]
@@ -2052,7 +2113,7 @@ fn set_pref(ui: &AppWindow, key: &str, val: &str) {
             "start" => c.start_page = val.to_string(),
             "awake" => c.keep_awake = on,
             "autonext" => c.autoplay_next = on,
-            "hwdec" => c.hwdec = on,
+            "hwdec" => c.hwdec_mode = val.to_string(),
             "deint" => c.deinterlace = on,
             "subs-default" => c.subs_default = on,
             "sub-scale" => c.sub_scale = val.parse().unwrap_or(1.0),
@@ -2071,12 +2132,17 @@ fn set_pref(ui: &AppWindow, key: &str, val: &str) {
 
 /// Apply playback preferences from the config to mpv (start-up and whenever they change).
 fn apply_player_prefs() {
-    let (hw, scale, audio) = with(|s| (s.cfg.hwdec, s.cfg.sub_scale, s.cfg.audio_lang.clone()));
+    let (_hw, scale, audio) = with(|s| (s.cfg.hwdec, s.cfg.sub_scale, s.cfg.audio_lang.clone()));
     MPV.with(|m| {
         if let Some(m) = m.borrow().as_ref() {
             if std::env::var("FERRO_HWDEC").is_err() {
-                m.set_property("hwdec", if hw { "auto-copy" } else { "no" });
-                m.set_property("vf", if hw { "format=yuv420p" } else { "" });
+                let mode = with(|s| s.cfg.hwdec_mode.clone());
+                let on = match mode.as_str() {
+                    "gpu" => true,
+                    "cpu" => false,
+                    _ => with(|s| s.hw_on),
+                };
+                set_hw(m, on);
             }
             m.set_property("sub-scale", &format!("{:.2}", scale.clamp(0.5, 2.5)));
             let (color, boxed, pos, deint) = with(|s| (s.cfg.sub_color.clone(), s.cfg.sub_box, s.cfg.sub_pos, s.cfg.deinterlace));
@@ -2127,6 +2193,9 @@ fn refresh_settings(ui: &AppWindow) {
         ui.set_acc_user(a.username.into());
     }
     ui.set_pref_hwdec(hw);
+    let (mode, hw_on, why) = with(|s| (s.cfg.hwdec_mode.clone(), s.hw_on, s.hw_reason.clone()));
+    ui.set_pref_hwmode(mode.into());
+    ui.set_hw_status(if hw_on && !why.is_empty() { format!("Last video used the GPU ({why})") } else { String::new() }.into());
     let c = with(|s| s.cfg.clone());
     ui.set_pref_start(c.start_page.clone().into());
     ui.set_pref_awake(c.keep_awake);
@@ -2257,6 +2326,9 @@ fn main() -> Result<(), slint::PlatformError> {
         s.settings_langs = cfg.sub_langs.clone();
         s.cfg = cfg.clone();
         s.lib = Library::load();
+        if s.cfg.hwdec_mode.is_empty() {
+            s.cfg.hwdec_mode = if s.cfg.hwdec { "gpu".into() } else { "auto".into() };
+        }
     });
     apply_player_prefs();
     refresh_settings(&ui);
