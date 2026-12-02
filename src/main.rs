@@ -188,7 +188,7 @@ fn load_tab(ui: &AppWindow, tab: &str) {
             s.series = None;
             s.filter.clear();
         });
-        render_mylist(ui, 0);
+        render_mylist(ui, mylist_first_group());
         return;
     }
     let kind = kind_of(tab);
@@ -236,26 +236,31 @@ fn load_tab(ui: &AppWindow, tab: &str) {
     });
 }
 
-/// My list: All / Channels / Movies / Series groups (shown as pills), with counts.
+/// My list: Channels / Movies / Series groups (shown as pills), with counts.
+/// No mixed "All" view: channel logos and posters need different tile shapes.
+const MYLIST_GROUPS: [(&str, &str, &[&str]); 3] = [
+    ("live", "Channels", &["live"]),
+    ("movie", "Movies", &["movie"]),
+    ("series", "Series", &["series", "episode"]),
+];
+
+/// First group that has something in it (Channels when everything is empty).
+fn mylist_first_group() -> usize {
+    with(|s| MYLIST_GROUPS.iter().position(|g| s.lib.favourites.iter().any(|e| g.2.contains(&e.kind.as_str()))).unwrap_or(0))
+}
+
 fn render_mylist(ui: &AppWindow, sel: usize) {
-    const GROUPS: [(&str, &str, &[&str]); 4] = [
-        ("all", "All", &[]),
-        ("live", "Channels", &["live"]),
-        ("movie", "Movies", &["movie"]),
-        ("series", "Series", &["series", "episode"]),
-    ];
-    let sel = sel.min(GROUPS.len() - 1);
+    let sel = sel.min(MYLIST_GROUPS.len() - 1);
     let rows: Vec<CategoryData> = with(|s| {
         s.gen += 1;
         s.cat_sel = sel;
-        s.cat_view = (0..GROUPS.len()).collect();
+        s.cat_view = (0..MYLIST_GROUPS.len()).collect();
         let favs = &s.lib.favourites;
-        let pick = |kinds: &[&str], k: &str| kinds.is_empty() || kinds.contains(&k);
-        s.items = favs.iter().filter(|e| pick(GROUPS[sel].2, &e.kind)).map(|e| e.to_item()).collect();
-        GROUPS
+        s.items = favs.iter().filter(|e| MYLIST_GROUPS[sel].2.contains(&e.kind.as_str())).map(|e| e.to_item()).collect();
+        MYLIST_GROUPS
             .iter()
             .map(|(id, name, kinds)| {
-                let n = favs.iter().filter(|e| pick(kinds, &e.kind)).count();
+                let n = favs.iter().filter(|e| kinds.contains(&e.kind.as_str())).count();
                 CategoryData { id: (*id).into(), name: (*name).into(), count: n.to_string().into(), fav: false }
             })
             .collect()
@@ -439,7 +444,7 @@ fn refresh_items(ui: &AppWindow) {
     with(|s| s.rows = Some(m.clone()));
     ui.set_items(ModelRc::from(m));
     request_images(0, 60);
-    ui.set_status(if shown == total { format!("{total} items") } else { format!("{shown} of {total}") }.into());
+    ui.set_status(if shown == total { format!("{total} {}", if total == 1 { "item" } else { "items" }) } else { format!("{shown} of {total}") }.into());
 }
 
 /// Ask for the posters of rows [start, start+count) (called as the grid scrolls).
@@ -1024,6 +1029,15 @@ fn preview_fav(ui: &AppWindow) {
         on
     });
     ui.set_preview_fav(on);
+    // keep the channel row's ★ in step
+    let row = ui.get_live_selected();
+    if let (Some(m), true) = (with(|s| s.rows.clone()), row >= 0) {
+        if let Some(mut d) = m.row_data(row as usize) {
+            d.fav = on;
+            m.set_row_data(row as usize, d);
+        }
+    }
+    ui.set_status(if on { format!("Added \"{}\" to My list", item.name) } else { format!("Removed \"{}\" from My list", item.name) }.into());
 }
 
 // ------------------------------------------------------------------ home
@@ -1670,6 +1684,9 @@ fn toggle_fav_row(ui: &AppWindow, row: i32) {
             d.fav = on;
             m.set_row_data(row as usize, d);
         }
+    }
+    if with(|s| s.preview.as_ref().map(|p| p.id == item.id && p.kind == item.kind).unwrap_or(false)) {
+        ui.set_preview_fav(on);
     }
     if ui.get_tab() == "mylist" && !on {
         render_mylist(ui, with(|s| s.cat_sel));

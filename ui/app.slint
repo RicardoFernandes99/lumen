@@ -231,14 +231,14 @@ component ShelfArrow inherits Rectangle {
 component Shelf inherits Rectangle {
     in property <[ItemData]> items;
     in property <string> action;
-    in property <string> style: "poster"; // poster | landscape | top
+    in property <string> style: "poster"; // poster | landscape | top | live (channel logos)
     callback open(int);
     callback act(int);
-    property <length> card-w: style == "landscape" ? 300px : 158px;
+    property <length> card-w: style == "landscape" ? 300px : (style == "live" ? 200px : 158px);
     property <length> num-w: style == "top" ? 104px : 0px;
     property <length> gap: style == "top" ? 26px : 18px;
     property <length> step: num-w + card-w + gap;
-    property <length> card-h: style == "landscape" ? card-w * 0.5625 + 12px : card-w * 1.5 + 8px;
+    property <length> card-h: style == "landscape" ? card-w * 0.5625 + 12px : (style == "live" ? card-w * 0.62 + 8px : card-w * 1.5 + 8px);
     height: card-h + 14px;
     fl := Flickable {
         content-width: max(self.width, items.length * step - gap);
@@ -886,15 +886,15 @@ export component AppWindow inherits Window {
                                 border-radius: 9px;
                                 background: i == root.selected-category ? #ffffff14 : (cta.has-hover ? #ffffff0a : transparent);
                                 Rectangle { x: 0; y: 9px; width: 3px; height: 18px; border-radius: 2px; background: i == root.selected-category ? Theme.accent : transparent; }
-                                Text { x: 14px; width: parent.width - 96px; text: c.name;
+                                Text { x: 14px; width: 148px; text: c.name;
                                        color: i == root.selected-category ? white : (cta.has-hover ? Theme.text : #aab2c2);
                                        font-size: 13px; font-weight: i == root.selected-category ? 700 : 400; vertical-alignment: center; overflow: elide; }
-                                if c.count != "" : Text { x: parent.width - 84px; width: 46px; text: c.count; color: #ffffff55; font-size: 11px;
+                                if c.count != "" : Text { x: 166px; width: 46px; text: c.count; color: #ffffff55; font-size: 11px;
                                        horizontal-alignment: right; vertical-alignment: center; }
                                 cta := TouchArea { clicked => { root.select-category(i); } mouse-cursor: pointer; }
                                 // ★ favourite: shown on hover, stays filled when saved ("All …" has no id, no star)
                                 if c.id != "" : Rectangle {
-                                    x: parent.width - 32px; width: 26px; height: parent.height;
+                                    x: 214px; width: 28px; height: parent.height; // fixed: the row is wider than the visible list (scrollbar)
                                     Text { text: "★"; font-size: 14px; horizontal-alignment: center; vertical-alignment: center;
                                            color: c.fav ? Theme.accent : (fsta.has-hover ? white : #ffffff70);
                                            visible: c.fav || cta.has-hover || fsta.has-hover; }
@@ -955,13 +955,12 @@ export component AppWindow inherits Window {
                     Rectangle {
                         x: 20px; width: parent.width - 40px; y: 2px; height: parent.height - 4px; border-radius: 12px;
                         background: i == root.live-selected ? #ffffff1a : (lra.has-hover ? #ffffff0c : transparent);
-                        HorizontalLayout { padding-left: 8px; padding-right: 14px; spacing: 14px;
+                        HorizontalLayout { padding-left: 8px; padding-right: 48px; spacing: 14px;
                             Text { width: 34px; text: i + 1; color: #ffffff50; font-size: 12px; font-weight: 700; horizontal-alignment: right; vertical-alignment: center; }
                             Rectangle { y: 8px; width: 66px; height: 42px; border-radius: 8px; background: #ffffff0d;
                                 if it.has-image : Image { x: 6px; y: 5px; width: parent.width - 12px; height: parent.height - 10px; source: it.image; image-fit: contain; } }
                             Text { horizontal-stretch: 1; text: it.name; color: i == root.live-selected ? white : #d3d8e0; font-size: 14px;
                                    font-weight: i == root.live-selected ? 700 : 500; vertical-alignment: center; overflow: elide; }
-                            if it.fav : Text { text: "★"; color: #ffd166; font-size: 13px; vertical-alignment: center; }
                             if i == root.live-selected && root.live-preview : Rectangle { y: 26px; width: 8px; height: 8px; border-radius: 4px; background: Theme.danger; }
                         }
                         lra := TouchArea {
@@ -969,13 +968,19 @@ export component AppWindow inherits Window {
                             clicked => { root.open-item(i); }
                             double-clicked => { root.watch-live(i); }
                         }
+                        // ★ My list: shown on hover, stays filled when saved
+                        Rectangle { x: parent.width - 42px; width: 34px; height: parent.height;
+                            Text { text: "★"; font-size: 15px; horizontal-alignment: center; vertical-alignment: center;
+                                   color: it.fav ? #ffd166 : (lfa.has-hover ? white : #ffffff70); visible: it.fav || lra.has-hover || lfa.has-hover; }
+                            lfa := TouchArea { clicked => { root.toggle-fav(i); } mouse-cursor: pointer; } }
                     }
                 }
             }
             // grid
             if root.tab != "live" : grid := Rectangle {
                 vertical-stretch: 1;
-                property <bool> live: root.tab == "live" && !root.in-series;
+                // channel tiles: Live TV, and My list's "Channels" filter
+                property <bool> live: (root.tab == "live" || (root.tab == "mylist" && root.selected-category == 0)) && !root.in-series;
                 property <bool> episodes: root.in-series;
                 property <string> mode: episodes ? "episode" : (live ? "live" : "poster");
                 property <length> gap: 18px;
@@ -999,7 +1004,7 @@ export component AppWindow inherits Window {
                             height: grid.card-h;
                             visible: first + c < root.items.length;
                             data: root.items[first + c];
-                            mode: grid.mode;
+                            mode: grid.mode == "poster" && root.items[first + c].kind == "live" ? "live" : grid.mode;
                             action: grid.episodes ? "none" : "fav";
                             clicked => { root.open-item(first + c); }
                             action-clicked => { root.toggle-fav(first + c); }
@@ -1316,7 +1321,7 @@ export component AppWindow inherits Window {
                     }
                     if root.fav-channels.length > 0 : VerticalLayout { spacing: 12px;
                         RowTitle { text: "My channels"; }
-                        Shelf { items: root.fav-channels; action: "fav"; open(i) => { root.home-open(10, i); } act(i) => { root.home-unfav(10, i); } }
+                        Shelf { style: "live"; items: root.fav-channels; action: "fav"; open(i) => { root.home-open(10, i); } act(i) => { root.home-unfav(10, i); } }
                     }
                     if root.fav-items.length > 0 : VerticalLayout { spacing: 12px;
                         RowTitle { text: "My list"; }

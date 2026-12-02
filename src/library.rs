@@ -113,11 +113,13 @@ impl Library {
         std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
     pub fn save(&self) {
-        if let Ok(s) = serde_json::to_string(self) {
+        let r = serde_json::to_string(self).map_err(std::io::Error::other).and_then(|s| {
             let tmp = path().with_extension("tmp");
-            if std::fs::write(&tmp, s).is_ok() {
-                let _ = std::fs::rename(tmp, path());
-            }
+            std::fs::write(&tmp, s)?;
+            std::fs::rename(&tmp, path())
+        });
+        if let Err(e) = r {
+            eprintln!("library: could not save {}: {e}", path().display());
         }
     }
 
