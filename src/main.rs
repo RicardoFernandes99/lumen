@@ -16,7 +16,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use library::{Entry, Library};
 use std::collections::HashMap;
-use xtream::{Category, Client, Item, Kind, VodInfo};
+use xtream::{Category, Client, Item, Kind, SeriesData, VodInfo};
 
 slint::include_modules!();
 
@@ -65,6 +65,22 @@ struct State {
     home_cats: HashMap<String, Vec<String>>,
     /// category to select once the tab's categories are loaded
     pending_cat: Option<String>,
+    /// open details page
+    details: Option<Details>,
+    /// next play_with_ctx starts from the beginning
+    skip_resume: bool,
+}
+
+struct Details {
+    item: Item,
+    info: Option<VodInfo>,
+    series: Option<SeriesData>,
+    season: i32,
+    return_to: String,
+    eps: Option<(Rc<VecModel<EpisodeData>>, Vec<String>)>,
+    backdrop_key: String,
+    poster_key: String,
+    gen: u64,
 }
 
 #[derive(Clone)]
@@ -85,6 +101,7 @@ struct SeriesView {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+    static UI: RefCell<Option<slint::Weak<AppWindow>>> = const { RefCell::new(None) };
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -287,6 +304,28 @@ fn on_image_loaded(url: &str, img: &slint::Image) {
     for i in idx {
         set_row_image(i, img.clone());
     }
+    let dimg = with(|s| s.details.as_ref().map(|d| (d.backdrop_key == url, d.poster_key == url, d.eps.clone())));
+    if let Some((is_back, is_poster, eps)) = dimg {
+        if is_back || is_poster {
+            if let Some(ui) = UI.with(|u| u.borrow().as_ref().and_then(|w| w.upgrade())) {
+                let mut d = ui.get_details();
+                if is_back { d.backdrop = img.clone(); d.has_backdrop = true; }
+                if is_poster { d.poster = img.clone(); d.has_poster = true; }
+                ui.set_details(d);
+            }
+        }
+        if let Some((m, urls)) = eps {
+            for (i, u) in urls.iter().enumerate() {
+                if u == url {
+                    if let Some(mut row) = m.row_data(i) {
+                        row.image = img.clone();
+                        row.has_image = true;
+                        m.set_row_data(i, row);
+                    }
+                }
+            }
+        }
+    }
     let hero = with(|s| s.hero_model.clone());
     if let Some((m, urls)) = hero {
         for (i, u) in urls.iter().enumerate() {
@@ -335,13 +374,13 @@ fn open_item(ui: &AppWindow, row: i32) {
         }
     });
     let Some(item) = item else { return };
-    if item.kind == Kind::Series {
-        open_series(ui, item);
-    } else {
-        play(ui, item);
+    match item.kind {
+        Kind::Series | Kind::Movie => open_details(ui, item),
+        _ => play(ui, item),
     }
 }
 
+#[allow(dead_code)] // old in-grid episode list; the details page replaced it
 fn open_series(ui: &AppWindow, series: Item) {
     ui.set_busy(true);
     ui.set_status("Loading episodes…".into());
@@ -399,7 +438,8 @@ fn play_with_ctx(ui: &AppWindow, item: Item, ctx: Option<SeriesCtx>) {
         }
         let kind = library::kind_str(item.kind);
         let series_id = ctx.as_ref().map(|c| c.id.as_str()).unwrap_or("");
-        s.resume_at = if item.kind == Kind::Live { 0.0 } else { s.lib.resume_position(kind, &item.id, series_id).unwrap_or(0.0) };
+        s.resume_at = if item.kind == Kind::Live || s.skip_resume { 0.0 } else { s.lib.resume_position(kind, &item.id, series_id).unwrap_or(0.0) };
+        s.skip_resume = false;
         s.ctx = ctx.clone();
         s.last_record = None;
         s.client.as_ref().map(|c| c.stream_url(&item)).unwrap_or_else(|| item.id.clone())
@@ -592,6 +632,9 @@ fn stop_playback(ui: &AppWindow) {
         ui.set_screen("login".into());
     } else if back == "home" {
         go_home(ui);
+    } else if back == "details" && with(|s| s.details.is_some()) {
+        ui.set_screen("details".into());
+        render_details(ui);
     } else {
         ui.set_screen("browse".into());
         refresh_items(ui); // updates progress bars
@@ -804,6 +847,264 @@ fn home_cat(ui: &AppWindow, tab: &str, idx: i32) {
     }
 }
 
+// ------------------------------------------------------------------ details page
+
+fn open_details(ui: &AppWindow, item: Item) {
+    let screen = ui.get_screen().to_string();
+    let gen = with(|s| {
+        s.gen += 1;
+        let return_to = match s.details.as_ref() {
+            Some(d) if screen == "details" => d.return_to.clone(),
+            _ => screen.clone(),
+        };
+        s.details = Some(Details {
+            item: item.clone(),
+            info: None,
+            series: None,
+            season: 0,
+            return_to,
+            eps: None,
+            backdrop_key: String::new(),
+            poster_key: String::new(),
+            gen: s.gen,
+        });
+        s.gen
+    });
+    ui.set_details_episodes(model(vec![]));
+    ui.set_details_seasons(model(vec![]));
+    ui.set_details_loading(true);
+    ui.set_screen("details".into());
+    render_details(ui);
+    let Some(client) = with(|s| s.client.clone()) else { return };
+    let id = item.id.clone();
+    if item.kind == Kind::Series {
+        bg(ui, move || client.series_data(&id), move |ui, r| {
+            if with(|s| s.details.as_ref().map(|d| d.gen) != Some(gen)) {
+                return;
+            }
+            ui.set_details_loading(false);
+            match r {
+                Ok(mut data) => {
+                    for (_, eps) in data.seasons.iter_mut() {
+                        for e in eps.iter_mut() {
+                            if e.tmdb.is_empty() {
+                                e.tmdb = if data.tmdb.is_empty() { item.tmdb.clone() } else { data.tmdb.clone() };
+                            }
+                        }
+                    }
+                    with(|s| {
+                        if let Some(d) = s.details.as_mut() {
+                            // start on the season of the episode to watch next
+                            let target = series_target(&s.lib, &d.item, &data);
+                            d.season = target.map(|(e, _)| e.season).or(data.seasons.first().map(|(n, _)| *n)).unwrap_or(1);
+                            d.series = Some(data);
+                        }
+                    });
+                    render_details(ui);
+                }
+                Err(e) => ui.set_details_status(format!("Could not load episodes: {e}").into()),
+            }
+        });
+    } else {
+        bg(ui, move || client.vod_info(&id), move |ui, r| {
+            if with(|s| s.details.as_ref().map(|d| d.gen) != Some(gen)) {
+                return;
+            }
+            ui.set_details_loading(false);
+            with(|s| if let Some(d) = s.details.as_mut() { if d.info.is_none() { d.info = r } });
+            render_details(ui);
+        });
+    }
+}
+
+/// The episode a "Play" button should start, and whether it is a resume.
+fn series_target(lib: &Library, series: &Item, data: &SeriesData) -> Option<(Item, bool)> {
+    let all: Vec<&Item> = data.seasons.iter().flat_map(|(_, e)| e.iter()).collect();
+    let key = format!("series:{}", series.id);
+    if let Some(h) = lib.history.iter().find(|h| h.key() == key) {
+        let pos = all.iter().position(|e| e.id == h.id).or_else(|| all.iter().position(|e| e.season == h.season && e.episode == h.episode));
+        if let Some(p) = pos {
+            if h.finished() {
+                if let Some(n) = all.get(p + 1) {
+                    return Some(((*n).clone(), false));
+                }
+            } else if h.position >= library::MIN_RESUME {
+                return Some((all[p].clone(), true));
+            }
+        }
+    }
+    all.first().map(|e| ((*e).clone(), false))
+}
+
+fn parse_minutes(d: &str) -> String {
+    let parts: Vec<i64> = d.split(':').filter_map(|x| x.trim().parse().ok()).collect();
+    let mins = match parts.as_slice() {
+        [h, m, _] => h * 60 + m,
+        [m, _] => *m,
+        _ => return d.to_string(),
+    };
+    if mins > 0 { format!("{mins} min") } else { String::new() }
+}
+
+fn render_details(ui: &AppWindow) {
+    let Some(snapshot) = with(|s| {
+        let d = s.details.as_ref()?;
+        Some((d.item.clone(), d.info.clone(), d.series.clone(), d.season, s.lib.is_fav(library::kind_str(d.item.kind), &d.item.id)))
+    }) else { return };
+    let (item, info, series, season, fav) = snapshot;
+    let is_series = item.kind == Kind::Series;
+    let v = info.clone().unwrap_or_default();
+    let sd = series.clone().unwrap_or_default();
+    let pick = |a: &str, b: &str| if a.is_empty() { b.to_string() } else { a.to_string() };
+    let backdrop = if is_series { pick(&sd.backdrop, &pick(&item.backdrop, &item.image)) } else { pick(&v.backdrop, &item.image) };
+    let poster = if is_series { pick(&item.image, &sd.cover) } else { item.image.clone() };
+    let backdrop_key = format!("{}{}", images::BIG, backdrop);
+    let bimg = if backdrop.is_empty() { None } else { images::get(&backdrop_key) };
+    let pimg = images::get(&poster);
+    let year = if is_series { pick(&sd.year, &item.year) } else { pick(&v.year, &item.year) };
+    let genre = if is_series { pick(&sd.genre, &item.genre) } else { v.genre.clone() };
+    let rating = if is_series { if sd.rating > 0.0 { sd.rating } else { item.rating } } else if v.rating > 0.0 { v.rating } else { item.rating };
+    let mut meta: Vec<String> = vec![year];
+    if is_series && !sd.seasons.is_empty() {
+        let eps: usize = sd.seasons.iter().map(|(_, e)| e.len()).sum();
+        meta.push(format!("{} season{}", sd.seasons.len(), if sd.seasons.len() == 1 { "" } else { "s" }));
+        meta.push(format!("{eps} episodes"));
+    }
+    if !is_series {
+        meta.push(parse_minutes(&v.duration));
+    }
+    meta.push(genre.replace(" / ", ", "));
+    meta.retain(|x| !x.is_empty());
+
+    // play button text
+    let (play_label, can_restart, progress) = with(|s| {
+        if is_series {
+            match series.as_ref().and_then(|d| series_target(&s.lib, &item, d)) {
+                Some((e, true)) => (format!("Continue S{} E{}", e.season, e.episode), true, 0.0),
+                Some((e, false)) => {
+                    let watched = s.lib.history.iter().any(|h| h.key() == format!("series:{}", item.id));
+                    (if watched { format!("Up next: S{} E{}", e.season, e.episode) } else { format!("Play S{} E{}", e.season, e.episode) }, false, 0.0)
+                }
+                None => ("Play".to_string(), false, 0.0),
+            }
+        } else {
+            match s.lib.resume_position("movie", &item.id, "") {
+                Some(p) => (format!("Resume from {}", fmt_time(p)), true, item_progress(&s.lib, &item, "")),
+                None => ("Play".to_string(), false, 0.0),
+            }
+        }
+    });
+    let plot = if is_series { pick(&sd.plot, &item.plot) } else { pick(&v.plot, &item.plot) };
+    let cast = if is_series { sd.cast.clone() } else { v.cast.clone() };
+    ui.set_details(DetailsData {
+        kind: if is_series { "SERIES" } else { "MOVIE" }.into(),
+        title: item.name.clone().into(),
+        meta: meta.join("  ·  ").into(),
+        rating: if rating > 0.0 { format!("★ {rating:.1}") } else { String::new() }.into(),
+        plot: plot.into(),
+        cast: cast.into(),
+        director: v.director.clone().into(),
+        has_backdrop: bimg.is_some(),
+        backdrop: bimg.unwrap_or_default(),
+        has_poster: pimg.is_some(),
+        poster: pimg.unwrap_or_default(),
+        fav,
+        play_label: play_label.into(),
+        can_restart,
+        progress,
+    });
+    ui.set_details_status("".into());
+
+    // seasons + episodes
+    if is_series && !sd.seasons.is_empty() {
+        ui.set_details_seasons(model(sd.seasons.iter().map(|(n, e)| SeasonData { num: *n, count: e.len() as i32 }).collect()));
+        ui.set_details_season(season);
+        let target = with(|s| series_target(&s.lib, &item, &sd)).map(|(e, _)| e.id);
+        let eps: Vec<Item> = sd.seasons.iter().find(|(n, _)| *n == season).map(|(_, e)| e.clone()).unwrap_or_default();
+        let (rows, urls): (Vec<EpisodeData>, Vec<String>) = with(|s| {
+            eps.iter()
+                .map(|e| {
+                    let img = images::get(&e.image);
+                    (
+                        EpisodeData {
+                            num: e.episode.to_string().into(),
+                            title: if e.name.is_empty() { format!("Episode {}", e.episode) } else { e.name.clone() }.into(),
+                            plot: e.plot.clone().into(),
+                            duration: parse_minutes(&e.genre).into(),
+                            has_image: img.is_some(),
+                            image: img.unwrap_or_default(),
+                            progress: item_progress(&s.lib, e, &item.id),
+                            up_next: target.as_deref() == Some(e.id.as_str()),
+                        },
+                        e.image.clone(),
+                    )
+                })
+                .unzip()
+        });
+        let m = Rc::new(VecModel::from(rows));
+        ui.set_details_episodes(ModelRc::from(m.clone()));
+        with(|s| if let Some(d) = s.details.as_mut() { d.eps = Some((m, urls)) });
+    }
+    with(|s| {
+        if let Some(d) = s.details.as_mut() {
+            d.backdrop_key = backdrop_key;
+            d.poster_key = poster;
+        }
+    });
+}
+
+fn details_play(ui: &AppWindow, restart: bool) {
+    let Some((item, series)) = with(|s| s.details.as_ref().map(|d| (d.item.clone(), d.series.clone()))) else { return };
+    with(|s| s.skip_resume = restart);
+    if item.kind == Kind::Series {
+        let Some(data) = series else { return };
+        let target = with(|s| series_target(&s.lib, &item, &data));
+        if let Some((ep, _)) = target {
+            play_with_ctx(ui, ep, Some(series_ctx(&item, &data)));
+        }
+    } else {
+        let mut it = item;
+        if it.tmdb.is_empty() {
+            if let Some(t) = with(|s| s.details.as_ref().and_then(|d| d.info.as_ref().map(|i| i.tmdb.clone()))) {
+                it.tmdb = t;
+            }
+        }
+        play_with_ctx(ui, it, None);
+    }
+}
+
+fn series_ctx(item: &Item, data: &SeriesData) -> SeriesCtx {
+    SeriesCtx { id: item.id.clone(), name: item.name.clone(), image: if item.image.is_empty() { data.cover.clone() } else { item.image.clone() }, seasons: data.seasons.clone() }
+}
+
+fn details_episode(ui: &AppWindow, idx: i32) {
+    let Some((item, data, season)) = with(|s| s.details.as_ref().and_then(|d| Some((d.item.clone(), d.series.clone()?, d.season)))) else { return };
+    let ep = data.seasons.iter().find(|(n, _)| *n == season).and_then(|(_, e)| e.get(idx as usize).cloned());
+    if let Some(ep) = ep {
+        play_with_ctx(ui, ep, Some(series_ctx(&item, &data)));
+    }
+}
+
+fn details_fav(ui: &AppWindow) {
+    let Some(item) = with(|s| s.details.as_ref().map(|d| d.item.clone())) else { return };
+    with(|s| {
+        s.lib.toggle_fav(Entry::from_item(&item));
+        s.lib.save();
+    });
+    render_details(ui);
+}
+
+fn details_back(ui: &AppWindow) {
+    let back = with(|s| s.details.take().map(|d| d.return_to).unwrap_or_default());
+    match back.as_str() {
+        "browse" => {
+            ui.set_screen("browse".into());
+            refresh_items(ui);
+        }
+        _ => go_home(ui),
+    }
+}
+
 /// Click on a home card. row 0 = continue watching, 1 = favourites.
 fn home_open(ui: &AppWindow, row: i32, idx: i32) {
     if row >= 2 {
@@ -846,12 +1147,8 @@ fn home_open(ui: &AppWindow, row: i32, idx: i32) {
                 }
             });
         }
-        "series" => {
-            ui.set_screen("browse".into());
-            ui.set_tab("series".into());
-            with(|s| s.tab = Some(Kind::Series));
-            open_series(ui, e.to_item());
-        }
+        "series" => open_details(ui, e.to_item()),
+        "movie" if row == 1 => open_details(ui, e.to_item()),
         _ => play_with_ctx(ui, e.to_item(), None),
     }
 }
@@ -870,13 +1167,19 @@ fn home_open_item(ui: &AppWindow, sec: i32, idx: i32) {
         }
     });
     let Some(item) = item else { return };
-    if item.kind == Kind::Series {
-        ui.set_screen("browse".into());
-        ui.set_tab("series".into());
-        with(|s| s.tab = Some(Kind::Series));
-        open_series(ui, item);
-    } else {
+    if sec == 6 {
         play_with_ctx(ui, item, None);
+    } else {
+        open_details(ui, item);
+    }
+}
+
+fn hero_details(ui: &AppWindow, idx: i32) {
+    let f = with(|s| s.featured.get(idx as usize).cloned());
+    if let Some((item, info)) = f {
+        open_details(ui, item);
+        with(|s| if let Some(d) = s.details.as_mut() { d.info = Some(info) });
+        render_details(ui);
     }
 }
 
@@ -1131,6 +1434,7 @@ fn main() -> Result<(), slint::PlatformError> {
     slint::BackendSelector::new().renderer_name("femtovg".into()).select()?;
 
     let ui = AppWindow::new()?;
+    UI.with(|u| *u.borrow_mut() = Some(ui.as_weak()));
     let cfg = Config::load();
 
     match mpv::Mpv::new() {
@@ -1266,6 +1570,21 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_home_open(move |r, i| home_open(&w.unwrap(), r, i));
         let w = ui.as_weak();
         ui.on_home_cat(move |t, i| home_cat(&w.unwrap(), &t, i));
+        let w = ui.as_weak();
+        ui.on_hero_details(move |i| hero_details(&w.unwrap(), i));
+        let w = ui.as_weak();
+        ui.on_details_play(move |restart| details_play(&w.unwrap(), restart));
+        let w = ui.as_weak();
+        ui.on_details_episode(move |i| details_episode(&w.unwrap(), i));
+        let w = ui.as_weak();
+        ui.on_details_fav(move || details_fav(&w.unwrap()));
+        let w = ui.as_weak();
+        ui.on_details_back(move || details_back(&w.unwrap()));
+        let w = ui.as_weak();
+        ui.on_pick_season(move |n| {
+            with(|s| if let Some(d) = s.details.as_mut() { d.season = n });
+            render_details(&w.unwrap());
+        });
         let w = ui.as_weak();
         ui.on_home_unfav(move |i| home_unfav(&w.unwrap(), i));
         let w = ui.as_weak();

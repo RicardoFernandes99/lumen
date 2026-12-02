@@ -79,6 +79,20 @@ pub struct Item {
     pub backdrop: String,
 }
 
+/// get_series_info: details + episodes.
+#[derive(Clone, Debug, Default)]
+pub struct SeriesData {
+    pub seasons: Vec<(i32, Vec<Item>)>,
+    pub tmdb: String,
+    pub plot: String,
+    pub genre: String,
+    pub cast: String,
+    pub year: String,
+    pub backdrop: String,
+    pub cover: String,
+    pub rating: f32,
+}
+
 /// Extra movie details from get_vod_info.
 #[derive(Clone, Debug, Default)]
 pub struct VodInfo {
@@ -266,6 +280,11 @@ impl Client {
 
     /// Episodes of a series grouped by season (sorted), plus series TMDB id.
     pub fn series_episodes(&self, series_id: &str) -> Result<(Vec<(i32, Vec<Item>)>, String), String> {
+        self.series_data(series_id).map(|d| (d.seasons, d.tmdb))
+    }
+
+    /// Series details + all episodes grouped by season.
+    pub fn series_data(&self, series_id: &str) -> Result<SeriesData, String> {
         let v = get_json(&self.agent, &self.api(&format!("&action=get_series_info&series_id={}", enc(series_id))))?;
         let tmdb = v
             .get("info")
@@ -324,7 +343,18 @@ impl Client {
         for (_, eps) in seasons.iter_mut() {
             eps.sort_by_key(|e| e.episode);
         }
-        Ok((seasons, tmdb))
+        let info = v.get("info").cloned().unwrap_or(Value::Null);
+        Ok(SeriesData {
+            seasons,
+            tmdb,
+            plot: s(&info, "plot"),
+            genre: s(&info, "genre"),
+            cast: s(&info, "cast"),
+            year: year_of(&s(&info, "name"), &{ let d = s(&info, "releaseDate"); if d.is_empty() { s(&info, "release_date") } else { d } }),
+            backdrop: first_str(info.get("backdrop_path")),
+            cover: s(&info, "cover"),
+            rating: rating_of(&info),
+        })
     }
 
     pub fn stream_url(&self, item: &Item) -> String {
