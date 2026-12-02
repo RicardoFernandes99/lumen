@@ -665,6 +665,9 @@ export component AppWindow inherits Window {
     // ---- updates
     in property <string> update-version;
     in property <bool> update-busy;
+    // start-up / "Check for updates": ask before installing
+    in-out property <bool> update-prompt;
+    in property <string> update-error;
     callback install-update();
     callback hero-details(int);
 
@@ -1868,6 +1871,27 @@ export component AppWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     if root.active-sub != "" : Text { text: root.active-sub; color: #c8cdd6; font-size: 12px; vertical-alignment: center; overflow: elide; }
                     PillButton { height: 38px; label: "Off"; clicked => { root.sub-off(); } }
+                }
+            }
+        }
+    }
+
+    // ---------------- update available: Yes / No
+    if root.update-prompt && root.update-version != "" : Rectangle {
+        background: #000000b0;
+        TouchArea { } // swallow clicks behind the dialog
+        Rectangle {
+            width: 420px; height: dl.preferred-height; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            border-radius: 18px; background: #151a24; border-width: 1px; border-color: #ffffff1a;
+            drop-shadow-blur: 30px; drop-shadow-color: #00000090;
+            dl := VerticalLayout { padding: 26px; spacing: 10px;
+                Text { text: "Update available"; color: white; font-size: 20px; font-weight: 800; }
+                Text { text: "Lumen " + root.update-version + " is ready to install (you have " + root.app-version + ").\nLumen will close, update and open again — it only takes a moment.";
+                       color: #c9cfda; font-size: 13px; wrap: word-wrap; }
+                if root.update-error != "" : Text { text: "Update failed: " + root.update-error; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
+                HorizontalLayout { padding-top: 10px; spacing: 10px; alignment: end;
+                    IconButton { label: "Not now"; clicked => { if !root.update-busy { root.update-prompt = false; } } }
+                    IconButton { label: root.update-busy ? "Updating…" : "Update now"; primary: true; clicked => { if !root.update-busy { root.install-update(); } } }
                 }
             }
         }

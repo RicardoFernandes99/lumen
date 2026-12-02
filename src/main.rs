@@ -2519,6 +2519,10 @@ fn main() -> Result<(), slint::PlatformError> {
         if let Some(r) = r {
             ui.set_update_version(r.version.clone().into());
             with(|s| s.update = Some(r));
+            // ask (Yes / Not now); the "Update" button next to the logo stays for later
+            if ui.get_screen() != "player" {
+                ui.set_update_prompt(true);
+            }
         }
     });
     refresh_langs(&ui);
@@ -2622,6 +2626,8 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.set_update_version(r.version.clone().into());
                     ui.set_update_status(format!("Version {} is available", r.version).into());
                     with(|s| s.update = Some(r));
+                    ui.set_update_error("".into());
+                    ui.set_update_prompt(true);
                 }
                 None => ui.set_update_status("You have the latest version".into()),
             });
@@ -2631,6 +2637,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let ui = w.unwrap();
             let Some(r) = with(|s| s.update.clone()) else { return };
             ui.set_update_busy(true);
+            ui.set_update_error("".into());
             bg(&ui, move || update::download_and_run(&r), |ui, res| match res {
                 Ok(()) => {
                     // the installer closes and restarts Lumen; leave now so it can replace the files
@@ -2639,6 +2646,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 Err(e) => {
                     ui.set_update_busy(false);
+                    ui.set_update_error(e.clone().into());
                     ui.set_status(format!("Update failed: {e}").into());
                 }
             });

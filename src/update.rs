@@ -35,6 +35,10 @@ pub fn newer(a: &str, b: &str) -> bool {
 
 /// Latest release, if it is newer than this build and has an installer attached.
 pub fn check() -> Option<Release> {
+    // dev/test: FERRO_FAKE_UPDATE=9.9.9 pretends that version exists (no download URL, so installing fails)
+    if let Ok(v) = std::env::var("FERRO_FAKE_UPDATE") {
+        return Some(Release { version: v, url: String::new() });
+    }
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let mut resp = agent(15).get(&url).header("Accept", "application/vnd.github+json").call().ok()?;
     let v: Value = resp.body_mut().read_json().ok()?;
