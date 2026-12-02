@@ -1,0 +1,922 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod config;
+mod images;
+mod mpv;
+mod subs;
+mod xtream;
+
+use config::{Account, Config, LANGUAGES};
+use slint::{ComponentHandle, GraphicsAPI, Model, ModelRc, RenderingState, SharedString, VecModel};
+use std::rc::Rc;
+use std::cell::RefCell;
+use std::path::Path;
+use std::time::{Duration, Instant};
+use xtream::{Category, Client, Item, Kind};
+
+slint::include_modules!();
+
+#[derive(Default)]
+struct State {
+    cfg: Config,
+    client: Option<Client>,
+    tab: Option<Kind>,
+    categories: Vec<Category>,
+    items: Vec<Item>,
+    shown: Vec<usize>,
+    /// model behind `items` in the UI + image url per row (for lazy poster loading)
+    rows: Option<Rc<VecModel<ItemData>>>,
+    row_urls: Vec<String>,
+    filter: String,
+    series: Option<SeriesView>,
+    gen: u64,
+    settings_langs: Vec<String>,
+    // playback
+    playing: Option<Item>,
+    play_started: Option<Instant>,
+    play_ok: bool,
+    last_activity: Option<Instant>,
+    sub_query: subs::Query,
+    sub_results: Vec<subs::SubResult>,
+}
+
+struct SeriesView {
+    name: String,
+    seasons: Vec<(i32, Vec<Item>)>,
+    selected: i32,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    STATE.with(|s| f(&mut s.borrow_mut()))
+}
+
+/// Run `work` on a background thread, then `done` on the UI thread.
+fn bg<T: Send + 'static>(
+    ui: &AppWindow,
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(&AppWindow, T) + Send + 'static,
+) {
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let r = work();
+        let _ = weak.upgrade_in_event_loop(move |ui| done(&ui, r));
+    });
+}
+
+fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(v))
+}
+
+fn fmt_time(t: f64) -> String {
+    let t = t.max(0.0) as u64;
+    let (h, m, s) = (t / 3600, (t / 60) % 60, t % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+// ------------------------------------------------------------------ browse
+
+fn kind_of(tab: &str) -> Kind {
+    match tab {
+        "live" => Kind::Live,
+        "series" => Kind::Series,
+        _ => Kind::Movie,
+    }
+}
+
+fn load_tab(ui: &AppWindow, tab: &str) {
+    let kind = kind_of(tab);
+    ui.set_tab(tab.into());
+    ui.set_screen("browse".into());
+    ui.set_in_series(false);
+    ui.set_search("".into());
+    ui.set_categories(model(vec![]));
+    ui.set_items(model(vec![]));
+    ui.set_busy(true);
+    ui.set_status("Loading categories…".into());
+    let (client, gen) = with(|s| {
+        s.tab = Some(kind);
+        s.series = None;
+        s.filter.clear();
+        s.gen += 1;
+        (s.client.clone(), s.gen)
+    });
+    let Some(client) = client else { return };
+    bg(ui, move || client.categories(kind), move |ui, r| {
+        if with(|s| s.gen) != gen {
+            return;
+        }
+        match r {
+            Ok(cats) => {
+                let first = if cats.len() > 1 { 1 } else { 0 };
+                ui.set_categories(model(
+                    cats.iter().map(|c| CategoryData { id: c.id.clone().into(), name: c.name.clone().into() }).collect(),
+                ));
+                with(|s| s.categories = cats);
+                load_category(ui, first);
+            }
+            Err(e) => {
+                ui.set_busy(false);
+                ui.set_status(format!("Could not load categories: {e}").into());
+            }
+        }
+    });
+}
+
+fn load_category(ui: &AppWindow, idx: i32) {
+    ui.set_selected_category(idx);
+    ui.set_in_series(false);
+    ui.set_busy(true);
+    ui.set_status("Loading…".into());
+    let (client, kind, cat, gen) = with(|s| {
+        s.gen += 1;
+        s.series = None;
+        let cat = s.categories.get(idx as usize).map(|c| c.id.clone()).unwrap_or_default();
+        (s.client.clone(), s.tab.unwrap_or(Kind::Movie), cat, s.gen)
+    });
+    let Some(client) = client else { return };
+    bg(ui, move || client.items(kind, &cat), move |ui, r| {
+        if with(|s| s.gen) != gen {
+            return;
+        }
+        ui.set_busy(false);
+        match r {
+            Ok(items) => {
+                with(|s| s.items = items);
+                refresh_items(ui);
+            }
+            Err(e) => ui.set_status(format!("Could not load list: {e}").into()),
+        }
+    });
+}
+
+fn refresh_items(ui: &AppWindow) {
+    let (rows, total, shown) = with(|s| {
+        let source: Vec<Item> = match &s.series {
+            Some(sv) => sv.seasons.iter().find(|(n, _)| *n == sv.selected).map(|(_, e)| e.clone()).unwrap_or_default(),
+            None => s.items.clone(),
+        };
+        let f = s.filter.to_lowercase();
+        s.shown = (0..source.len()).filter(|&i| f.is_empty() || source[i].name.to_lowercase().contains(&f)).collect();
+        let rows: Vec<ItemData> = s
+            .shown
+            .iter()
+            .map(|&i| {
+                let it = &source[i];
+                let name = if it.kind == Kind::Episode {
+                    format!("{}  {}", it.detail, if it.name.is_empty() { "Episode".into() } else { it.name.clone() })
+                } else {
+                    it.name.clone()
+                };
+                let img = images::peek(&it.image);
+                ItemData {
+                    name: name.into(),
+                    detail: if it.kind == Kind::Episode { SharedString::new() } else { it.detail.clone().into() },
+                    kind: it.kind.as_str().into(),
+                    has_image: img.is_some(),
+                    image: img.unwrap_or_default(),
+                }
+            })
+            .collect();
+        s.row_urls = s.shown.iter().map(|&i| source[i].image.clone()).collect();
+        (rows, source.len(), s.shown.len())
+    });
+    let m = Rc::new(VecModel::from(rows));
+    with(|s| s.rows = Some(m.clone()));
+    ui.set_items(ModelRc::from(m));
+    request_images(0, 60);
+    ui.set_status(if shown == total { format!("{total} items") } else { format!("{shown} of {total}") }.into());
+}
+
+/// Ask for the posters of rows [start, start+count) (called as the grid scrolls).
+fn request_images(start: i32, count: i32) {
+    let todo: Vec<(usize, String)> = with(|s| {
+        let start = start.max(0) as usize;
+        let end = (start + count.max(0) as usize).min(s.row_urls.len());
+        (start..end).map(|i| (i, s.row_urls[i].clone())).collect()
+    });
+    for (i, url) in todo {
+        if let Some(img) = images::get(&url) {
+            set_row_image(i, img);
+        }
+    }
+}
+
+fn set_row_image(i: usize, img: slint::Image) {
+    let m = with(|s| s.rows.clone());
+    if let Some(m) = m {
+        if let Some(mut row) = m.row_data(i) {
+            if !row.has_image {
+                row.image = img;
+                row.has_image = true;
+                m.set_row_data(i, row);
+            }
+        }
+    }
+}
+
+fn open_item(ui: &AppWindow, row: i32) {
+    let item = with(|s| {
+        let idx = *s.shown.get(row as usize)?;
+        match &s.series {
+            Some(sv) => sv.seasons.iter().find(|(n, _)| *n == sv.selected).and_then(|(_, e)| e.get(idx).cloned()),
+            None => s.items.get(idx).cloned(),
+        }
+    });
+    let Some(item) = item else { return };
+    if item.kind == Kind::Series {
+        open_series(ui, item);
+    } else {
+        play(ui, item);
+    }
+}
+
+fn open_series(ui: &AppWindow, series: Item) {
+    ui.set_busy(true);
+    ui.set_status("Loading episodes…".into());
+    let client = with(|s| s.client.clone());
+    let Some(client) = client else { return };
+    let id = series.id.clone();
+    bg(ui, move || client.series_episodes(&id), move |ui, r| {
+        ui.set_busy(false);
+        match r {
+            Ok((seasons, tmdb)) if !seasons.is_empty() => {
+                let first = seasons[0].0;
+                let mut seasons = seasons;
+                for (_, eps) in seasons.iter_mut() {
+                    for e in eps.iter_mut() {
+                        if e.tmdb.is_empty() {
+                            e.tmdb = if tmdb.is_empty() { series.tmdb.clone() } else { tmdb.clone() };
+                        }
+                    }
+                }
+                ui.set_seasons(model(seasons.iter().map(|(n, _)| *n).collect()));
+                ui.set_selected_season(first);
+                ui.set_series_name(series.name.clone().into());
+                ui.set_in_series(true);
+                ui.set_search("".into());
+                with(|s| {
+                    s.filter.clear();
+                    s.series = Some(SeriesView { name: series.name.clone(), seasons, selected: first });
+                });
+                refresh_items(ui);
+            }
+            Ok(_) => ui.set_status("This series has no episodes".into()),
+            Err(e) => ui.set_status(format!("Could not load episodes: {e}").into()),
+        }
+    });
+}
+
+// ------------------------------------------------------------------ playback
+
+fn play(ui: &AppWindow, item: Item) {
+    let (url, series_name) = with(|s| {
+        let url = s.client.as_ref().map(|c| c.stream_url(&item)).unwrap_or_else(|| item.id.clone());
+        (url, s.series.as_ref().map(|sv| sv.name.clone()))
+    });
+    let title = match (&series_name, item.kind) {
+        (Some(n), Kind::Episode) => format!("{n} · {} {}", item.detail, item.name),
+        _ => item.name.clone(),
+    };
+    start_playback(ui, &url, &title, item, series_name);
+}
+
+fn start_playback(ui: &AppWindow, url: &str, title: &str, item: Item, series_name: Option<String>) {
+    ui.set_now_playing(title.into());
+    ui.set_is_live(item.kind == Kind::Live);
+    ui.set_position(0.0);
+    ui.set_duration(0.0);
+    ui.set_time_text("".into());
+    ui.set_player_msg("Loading…".into());
+    ui.set_controls_visible(true);
+    ui.set_subs_open(false);
+    ui.set_active_sub("".into());
+    ui.set_sub_results(model(vec![]));
+    ui.set_sub_status("".into());
+    ui.set_screen("player".into());
+
+    // subtitle query defaults
+    let raw = series_name.clone().unwrap_or_else(|| item.name.clone());
+    let (clean, year) = subs::clean_title(&raw);
+    ui.set_sub_title(clean.clone().into());
+    let is_ep = item.kind == Kind::Episode;
+    ui.set_sub_season(if is_ep { item.season.to_string() } else { String::new() }.into());
+    ui.set_sub_episode(if is_ep { item.episode.to_string() } else { String::new() }.into());
+    let tmdb = (!item.tmdb.is_empty()).then(|| item.tmdb.clone());
+    ui.set_sub_match(tmdb.as_ref().map(|t| format!("✓ Exact match by TMDB id {t}")).unwrap_or_default().into());
+
+    let langs = with(|s| {
+        s.playing = Some(item.clone());
+        s.play_started = Some(Instant::now());
+        s.play_ok = false;
+        s.last_activity = Some(Instant::now());
+        s.sub_results.clear();
+        s.sub_query = subs::Query {
+            title: clean,
+            year,
+            tmdb: tmdb.clone(),
+            season: if is_ep { item.season } else { 0 },
+            episode: if is_ep { item.episode } else { 0 },
+            langs: s.cfg.sub_langs.clone(),
+        };
+        s.cfg.sub_langs.clone()
+    });
+    let _ = langs;
+
+    // mpv can only open its video output once our GL render context exists;
+    // if the window hasn't rendered yet, the file is loaded right after setup.
+    let ready = MPV.with(|m| m.borrow().as_ref().map(|m| m.has_render_context()).unwrap_or(false));
+    if ready {
+        load_url(ui, url);
+    } else {
+        PENDING_URL.with(|p| *p.borrow_mut() = Some(url.to_string()));
+    }
+    ui.window().request_redraw();
+
+    // Movies: look up the TMDB id for exact subtitle matching, then auto-search.
+    let client = with(|s| s.client.clone());
+    if item.kind == Kind::Movie && tmdb.is_none() {
+        if let Some(c) = client {
+            let id = item.id.clone();
+            bg(ui, move || c.movie_tmdb(&id), |ui, t| {
+                if let Some(t) = t {
+                    ui.set_sub_match(format!("✓ Exact match by TMDB id {t}").into());
+                    with(|s| s.sub_query.tmdb = Some(t));
+                }
+                sub_search(ui, false);
+            });
+            return;
+        }
+    }
+    if item.kind != Kind::Live {
+        sub_search(ui, false);
+    }
+}
+
+fn load_url(ui: &AppWindow, url: &str) {
+    MPV.with(|m| {
+        if let Some(m) = m.borrow().as_ref() {
+            m.set_property("pause", "no");
+            if let Err(e) = m.command(&["loadfile", url, "replace"]) {
+                ui.set_player_msg(e.into());
+            }
+        }
+    });
+}
+
+fn stop_playback(ui: &AppWindow) {
+    PENDING_URL.with(|p| p.borrow_mut().take());
+    MPV.with(|m| {
+        if let Some(m) = m.borrow().as_ref() {
+            let _ = m.command(&["stop"]);
+        }
+    });
+    with(|s| s.playing = None);
+    if ui.window().is_fullscreen() {
+        ui.window().set_fullscreen(false);
+    }
+    let has_client = with(|s| s.client.is_some());
+    ui.set_screen(if has_client { "browse" } else { "login" }.into());
+}
+
+fn tick(ui: &AppWindow) {
+    if ui.get_screen() != "player" {
+        return;
+    }
+    MPV.with(|m| {
+        let m = m.borrow();
+        let Some(m) = m.as_ref() else { return };
+        let pos = m.get_f64("time-pos");
+        let dur = m.get_f64("duration").unwrap_or(0.0);
+        let paused = m.get_flag("pause").unwrap_or(false);
+        let idle = m.get_flag("idle-active").unwrap_or(false);
+        let buffering = m.get_flag("paused-for-cache").unwrap_or(false);
+        ui.set_paused(paused);
+        if let Some(p) = pos {
+            with(|s| s.play_ok = true);
+            ui.set_position(p as f32);
+            ui.set_duration(dur as f32);
+            ui.set_time_text(if dur > 0.0 { format!("{} / {}", fmt_time(p), fmt_time(dur)) } else { fmt_time(p) }.into());
+            ui.set_player_msg(if buffering { "Buffering…" } else { "" }.into());
+        } else {
+            let (ok, started) = with(|s| (s.play_ok, s.play_started));
+            let waited = started.map(|t| t.elapsed() > Duration::from_secs(2)).unwrap_or(false);
+            if idle && waited && !ok {
+                ui.set_player_msg("This stream could not be played".into());
+            }
+        }
+        // auto-hide controls
+        let idle_for = with(|s| s.last_activity.map(|t| t.elapsed()).unwrap_or_default());
+        if ui.get_controls_visible() && !paused && !ui.get_subs_open() && idle_for > Duration::from_secs(4) {
+            ui.set_controls_visible(false);
+        }
+    });
+}
+
+// ------------------------------------------------------------------ subtitles
+
+fn sub_search(ui: &AppWindow, manual: bool) {
+    let (os_key, subdl_key, mut q) = with(|s| (s.cfg.opensubtitles_key.clone(), s.cfg.subdl_key.clone(), s.sub_query.clone()));
+    if os_key.trim().is_empty() && subdl_key.trim().is_empty() {
+        ui.set_sub_status("Add an OpenSubtitles or SubDL API key in Settings.".into());
+        return;
+    }
+    if manual {
+        let title = ui.get_sub_title().to_string();
+        let (clean, year) = subs::clean_title(&title);
+        if clean != q.title {
+            q.tmdb = None; // user typed a different title: search by name
+            ui.set_sub_match("".into());
+            q.year = year;
+        }
+        q.title = clean;
+        q.season = ui.get_sub_season().trim().parse().unwrap_or(0);
+        q.episode = ui.get_sub_episode().trim().parse().unwrap_or(0);
+        q.langs = with(|s| s.cfg.sub_langs.clone());
+        with(|s| s.sub_query = q.clone());
+    }
+    ui.set_sub_busy(true);
+    ui.set_sub_status("Searching…".into());
+    ui.set_sub_results(model(vec![]));
+    let q2 = q.clone();
+    bg(ui, move || subs::search_all(&os_key, &subdl_key, &q2), move |ui, (results, errors)| {
+        ui.set_sub_busy(false);
+        let rows: Vec<SubData> = results
+            .iter()
+            .map(|r| SubData {
+                provider: r.provider.into(),
+                lang: r.lang.clone().into(),
+                release: r.release.clone().into(),
+                extra: {
+                    let mut e = Vec::new();
+                    if r.downloads > 0 {
+                        e.push(format!("{} downloads", r.downloads));
+                    }
+                    if r.hearing_impaired {
+                        e.push("SDH".into());
+                    }
+                    e.join(" · ")
+                }
+                .into(),
+            })
+            .collect();
+        let count = rows.len();
+        let mut per_lang: Vec<(String, usize)> = Vec::new();
+        for r in &results {
+            match per_lang.iter_mut().find(|(l, _)| *l == r.lang) {
+                Some((_, n)) => *n += 1,
+                None => per_lang.push((r.lang.clone(), 1)),
+            }
+        }
+        let summary = per_lang.iter().map(|(l, n)| format!("{l}: {n}")).collect::<Vec<_>>().join(", ");
+        let mut status = if count == 0 { "No subtitles found for these languages.".to_string() } else { format!("{count} found ({summary}). Click one to load it.") };
+        if !errors.is_empty() {
+            status.push_str(&format!("\n{}", errors.join("\n")));
+        }
+        ui.set_sub_status(status.into());
+        ui.set_sub_results(model(rows));
+        with(|s| s.sub_results = results);
+    });
+}
+
+fn sub_pick(ui: &AppWindow, idx: i32) {
+    let (os_key, r, q) = with(|s| (s.cfg.opensubtitles_key.clone(), s.sub_results.get(idx as usize).cloned(), s.sub_query.clone()));
+    let Some(r) = r else { return };
+    ui.set_sub_busy(true);
+    ui.set_sub_status(format!("Downloading {} subtitle…", r.lang).into());
+    let label = format!("{} · {}", r.lang, r.provider);
+    bg(ui, move || subs::fetch(&os_key, &r, &q), move |ui, res| {
+        ui.set_sub_busy(false);
+        match res {
+            Ok(path) => load_sub_file(ui, &path, &label),
+            Err(e) => ui.set_sub_status(e.into()),
+        }
+    });
+}
+
+fn load_sub_file(ui: &AppWindow, path: &Path, label: &str) {
+    let p = path.to_string_lossy().to_string();
+    let r = MPV.with(|m| m.borrow().as_ref().map(|m| m.command(&["sub-add", &p, "select"])).unwrap_or(Ok(())));
+    match r {
+        Ok(()) => {
+            ui.set_active_sub(format!("Subtitles: {label}").into());
+            ui.set_sub_status(format!("Loaded: {label}").into());
+        }
+        Err(e) => ui.set_sub_status(format!("Could not load subtitle: {e}").into()),
+    }
+}
+
+fn sub_load_local(ui: &AppWindow) {
+    let Some(file) = rfd::FileDialog::new()
+        .set_title("Load subtitle")
+        .add_filter("Subtitles", &["srt", "ass", "ssa", "vtt", "sub", "zip"])
+        .pick_file()
+    else {
+        return;
+    };
+    let q = with(|s| s.sub_query.clone());
+    let res = (|| -> Result<std::path::PathBuf, String> {
+        let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
+        let (name, data) = if bytes.starts_with(b"PK\x03\x04") { subs::extract_from_zip(&bytes, &q)? } else {
+            (file.file_name().unwrap_or_default().to_string_lossy().to_string(), bytes)
+        };
+        let text = subs::to_utf8(&data, q.langs.first().map(|s| s.as_str()).unwrap_or(""));
+        let ext = name.rsplit('.').next().unwrap_or("srt").to_lowercase();
+        let out = config::subs_dir().join(format!("local-{}.{}", std::process::id(), if ext == "zip" { "srt".into() } else { ext }));
+        std::fs::write(&out, text).map_err(|e| e.to_string())?;
+        Ok(out)
+    })();
+    match res {
+        Ok(p) => load_sub_file(ui, &p, &file.file_name().unwrap_or_default().to_string_lossy()),
+        Err(e) => ui.set_sub_status(e.into()),
+    }
+}
+
+// ------------------------------------------------------------------ settings
+
+fn refresh_langs(ui: &AppWindow) {
+    let rows = with(|s| {
+        LANGUAGES
+            .iter()
+            .map(|l| LangData {
+                code: l.code.into(),
+                name: l.name.into(),
+                order: s.settings_langs.iter().position(|c| c == l.code).map(|p| p as i32 + 1).unwrap_or(0),
+            })
+            .collect::<Vec<_>>()
+    });
+    ui.set_langs(model(rows));
+}
+
+// ------------------------------------------------------------------ main
+
+thread_local! {
+    static MPV: RefCell<Option<mpv::Mpv>> = const { RefCell::new(None) };
+    static PENDING_URL: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn main() -> Result<(), slint::PlatformError> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|a| a == "--sub-test").unwrap_or(false) {
+        sub_test(&args[2..]);
+        return Ok(());
+    }
+
+    // Use the OpenGL (femtovg) renderer so mpv can draw into the same GL context.
+    slint::BackendSelector::new().renderer_name("femtovg".into()).select()?;
+
+    let ui = AppWindow::new()?;
+    let cfg = Config::load();
+
+    match mpv::Mpv::new() {
+        Ok(m) => MPV.with(|x| *x.borrow_mut() = Some(m)),
+        Err(e) => eprintln!("mpv: {e}"),
+    }
+
+    // ---- video rendering: mpv draws underneath the (transparent) player UI
+    {
+        let weak = ui.as_weak();
+        ui.window()
+            .set_rendering_notifier(move |state, api| match state {
+                RenderingState::RenderingSetup => {
+                    if let GraphicsAPI::NativeOpenGL { get_proc_address } = api {
+                        let w = weak.clone();
+                        let on_update: Box<dyn Fn() + Send + Sync> = Box::new(move || {
+                            let w = w.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = w.upgrade() {
+                                    ui.window().request_redraw();
+                                }
+                            });
+                        });
+                        MPV.with(|m| {
+                            if let Some(m) = m.borrow_mut().as_mut() {
+                                if let Err(e) = m.init_gl(get_proc_address, on_update) {
+                                    eprintln!("{e}");
+                                }
+                            }
+                        });
+                        // start anything that was requested before the GL context existed
+                        let w = weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let (Some(ui), Some(url)) = (w.upgrade(), PENDING_URL.with(|p| p.borrow_mut().take())) {
+                                load_url(&ui, &url);
+                            }
+                        });
+                    }
+                }
+                RenderingState::BeforeRendering => {
+                    if let Some(ui) = weak.upgrade() {
+                        if ui.get_screen() == "player" {
+                            let size = ui.window().size();
+                            MPV.with(|m| {
+                                if let Some(m) = m.borrow().as_ref() {
+                                    m.render(size.width as i32, size.height as i32);
+                                }
+                            });
+                        }
+                    }
+                }
+                RenderingState::RenderingTeardown => {
+                    MPV.with(|m| {
+                        if let Some(m) = m.borrow_mut().as_mut() {
+                            m.free_gl();
+                        }
+                    });
+                }
+                _ => {}
+            })
+            .map_err(|e| slint::PlatformError::Other(format!("rendering notifier: {e:?}")))?;
+    }
+
+    // ---- initial state
+    ui.set_os_key(cfg.opensubtitles_key.clone().into());
+    ui.set_subdl_key(cfg.subdl_key.clone().into());
+    if let Some(acc) = &cfg.account {
+        ui.set_server(acc.server.clone().into());
+        ui.set_username(acc.username.clone().into());
+        ui.set_password(acc.password.clone().into());
+    }
+    with(|s| {
+        s.settings_langs = cfg.sub_langs.clone();
+        s.cfg = cfg.clone();
+    });
+    refresh_langs(&ui);
+
+    // ---- login
+    let do_login = {
+        let weak = ui.as_weak();
+        move || {
+            let ui = weak.unwrap();
+            let acc = Account {
+                server: ui.get_server().trim().to_string(),
+                username: ui.get_username().trim().to_string(),
+                password: ui.get_password().to_string(),
+            };
+            if acc.server.is_empty() || acc.username.is_empty() {
+                ui.set_status("Fill in server and username".into());
+                return;
+            }
+            ui.set_busy(true);
+            ui.set_status("".into());
+            let client = Client::new(acc);
+            let c2 = client.clone();
+            bg(&ui, move || c2.login(), move |ui, r| {
+                ui.set_busy(false);
+                match r {
+                    Ok(_info) => {
+                        with(|s| {
+                            s.cfg.account = Some(client.acc.clone());
+                            s.cfg.save();
+                            s.client = Some(client);
+                        });
+                        ui.set_status("".into());
+                        load_tab(ui, "movies");
+                    }
+                    Err(e) => {
+                        ui.set_screen("login".into());
+                        ui.set_status(format!("Sign-in failed: {e}").into());
+                    }
+                }
+            });
+        }
+    };
+    ui.on_login(do_login.clone());
+
+    // ---- browse
+    {
+        let w = ui.as_weak();
+        ui.on_select_tab(move |t| load_tab(&w.unwrap(), &t));
+        let w = ui.as_weak();
+        ui.on_select_category(move |i| load_category(&w.unwrap(), i));
+        let w = ui.as_weak();
+        ui.on_open_item(move |i| open_item(&w.unwrap(), i));
+        ui.on_request_images(request_images);
+        images::init(|url, img| {
+            let idx: Vec<usize> = with(|s| s.row_urls.iter().enumerate().filter(|(_, u)| u.as_str() == url).map(|(i, _)| i).collect());
+            for i in idx {
+                set_row_image(i, img.clone());
+            }
+        });
+        let w = ui.as_weak();
+        ui.on_search_changed(move |t| {
+            with(|s| s.filter = t.to_string());
+            refresh_items(&w.unwrap());
+        });
+        let w = ui.as_weak();
+        ui.on_select_season(move |n| {
+            with(|s| {
+                if let Some(sv) = s.series.as_mut() {
+                    sv.selected = n;
+                }
+                s.filter.clear();
+            });
+            let ui = w.unwrap();
+            ui.set_selected_season(n);
+            ui.set_search("".into());
+            refresh_items(&ui);
+        });
+        let w = ui.as_weak();
+        ui.on_close_series(move || {
+            let ui = w.unwrap();
+            with(|s| {
+                s.series = None;
+                s.filter.clear();
+            });
+            ui.set_in_series(false);
+            ui.set_search("".into());
+            refresh_items(&ui);
+        });
+        let w = ui.as_weak();
+        ui.on_logout(move || {
+            let ui = w.unwrap();
+            with(|s| {
+                s.client = None;
+                s.cfg.account = None;
+                s.cfg.save();
+            });
+            ui.set_password("".into());
+            ui.set_status("".into());
+            ui.set_screen("login".into());
+        });
+    }
+
+    // ---- settings
+    {
+        let w = ui.as_weak();
+        ui.on_toggle_lang(move |i| {
+            let Some(l) = LANGUAGES.get(i as usize) else { return };
+            with(|s| {
+                if let Some(p) = s.settings_langs.iter().position(|c| c == l.code) {
+                    s.settings_langs.remove(p);
+                } else {
+                    s.settings_langs.push(l.code.to_string());
+                }
+            });
+            refresh_langs(&w.unwrap());
+        });
+        let w = ui.as_weak();
+        ui.on_save_settings(move || {
+            let ui = w.unwrap();
+            with(|s| {
+                s.cfg.opensubtitles_key = ui.get_os_key().trim().to_string();
+                s.cfg.subdl_key = ui.get_subdl_key().trim().to_string();
+                s.cfg.sub_langs = s.settings_langs.clone();
+                s.cfg.save();
+            });
+            ui.set_status("Saved ✓".into());
+        });
+    }
+
+    // ---- player
+    {
+        let w = ui.as_weak();
+        ui.on_toggle_pause(move || {
+            MPV.with(|m| {
+                if let Some(m) = m.borrow().as_ref() {
+                    let _ = m.command(&["cycle", "pause"]);
+                }
+            });
+            if let Some(ui) = w.upgrade() {
+                ui.set_controls_visible(true);
+                with(|s| s.last_activity = Some(Instant::now()));
+            }
+        });
+        ui.on_seek_to(|v| {
+            MPV.with(|m| {
+                if let Some(m) = m.borrow().as_ref() {
+                    let _ = m.command(&["seek", &format!("{v}"), "absolute"]);
+                }
+            });
+        });
+        ui.on_seek_rel(|v| {
+            MPV.with(|m| {
+                if let Some(m) = m.borrow().as_ref() {
+                    let _ = m.command(&["seek", &format!("{v}"), "relative"]);
+                }
+            });
+        });
+        let w = ui.as_weak();
+        ui.on_stop_playback(move || stop_playback(&w.unwrap()));
+        let w = ui.as_weak();
+        ui.on_toggle_fullscreen(move || {
+            let ui = w.unwrap();
+            let fs = ui.window().is_fullscreen();
+            ui.window().set_fullscreen(!fs);
+        });
+        let w = ui.as_weak();
+        ui.on_user_activity(move || {
+            with(|s| s.last_activity = Some(Instant::now()));
+            if let Some(ui) = w.upgrade() {
+                ui.set_controls_visible(true);
+            }
+        });
+        let w = ui.as_weak();
+        ui.on_sub_search(move || sub_search(&w.unwrap(), true));
+        let w = ui.as_weak();
+        ui.on_sub_pick(move |i| sub_pick(&w.unwrap(), i));
+        let w = ui.as_weak();
+        ui.on_sub_load_file(move || sub_load_local(&w.unwrap()));
+        let w = ui.as_weak();
+        ui.on_sub_off(move || {
+            MPV.with(|m| {
+                if let Some(m) = m.borrow().as_ref() {
+                    m.set_property("sid", "no");
+                }
+            });
+            let ui = w.unwrap();
+            ui.set_active_sub("".into());
+            ui.set_sub_status("Subtitles off".into());
+        });
+        let w = ui.as_weak();
+        ui.on_sub_delay(move |d| {
+            let delay = MPV.with(|m| {
+                m.borrow().as_ref().and_then(|m| {
+                    let _ = m.command(&["add", "sub-delay", &format!("{d}")]);
+                    m.get_f64("sub-delay")
+                })
+            });
+            if let (Some(ui), Some(dl)) = (w.upgrade(), delay) {
+                ui.set_sub_status(format!("Subtitle delay: {dl:+.1}s").into());
+            }
+        });
+    }
+
+    let timer = slint::Timer::default();
+    {
+        let w = ui.as_weak();
+        timer.start(slint::TimerMode::Repeated, Duration::from_millis(300), move || {
+            if let Some(ui) = w.upgrade() {
+                tick(&ui);
+            }
+        });
+    }
+
+    // ---- dev/test: --play <url-or-file> [title]
+    if args.get(1).map(|a| a == "--play").unwrap_or(false) {
+        if let Some(url) = args.get(2) {
+            let title = args.get(3).cloned().unwrap_or_else(|| url.clone());
+            let item = Item {
+                id: url.clone(),
+                name: title.clone(),
+                ext: String::new(),
+                kind: Kind::Movie,
+                detail: String::new(),
+                tmdb: args.get(4).cloned().unwrap_or_default(),
+                season: 0,
+                episode: 0,
+                image: String::new(),
+            };
+            start_playback(&ui, url, &title, item, None);
+        }
+    } else if cfg.account.is_some() {
+        // auto sign-in with the saved account
+        do_login();
+    }
+
+    let r = ui.run();
+    MPV.with(|m| m.borrow_mut().take());
+    r
+}
+
+/// `ferrotv --sub-test "<title>" [season episode]` — prints subtitle search
+/// results using the saved keys (or FERRO_OS_KEY / FERRO_SUBDL_KEY env vars).
+fn sub_test(args: &[String]) {
+    let cfg = Config::load();
+    let os = std::env::var("FERRO_OS_KEY").unwrap_or(cfg.opensubtitles_key.clone());
+    let sd = std::env::var("FERRO_SUBDL_KEY").unwrap_or(cfg.subdl_key.clone());
+    let raw = args.first().cloned().unwrap_or_default();
+    let (title, year) = subs::clean_title(&raw);
+    let tmdb = std::env::var("FERRO_TMDB").ok();
+    let q = subs::Query {
+        title,
+        year,
+        tmdb,
+        season: args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0),
+        episode: args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0),
+        langs: std::env::var("FERRO_LANGS").map(|l| l.split(',').map(String::from).collect()).unwrap_or(cfg.sub_langs.clone()),
+    };
+    println!("query: {q:?}");
+    let (res, errs) = subs::search_all(&os, &sd, &q);
+    for e in &errs {
+        println!("ERROR {e}");
+    }
+    for r in res.iter().take(25) {
+        println!("{:<14} {:<6} {:>6}  {}", r.provider, r.lang, r.downloads, r.release);
+    }
+    println!("total: {}", res.len());
+    if std::env::var("FERRO_FETCH").is_ok() {
+        if let Some(r) = res.iter().find(|r| r.provider == "SubDL" && r.lang.starts_with("pt")).or(res.first()) {
+            match subs::fetch(&os, r, &q) {
+                Ok(p) => {
+                    let txt = std::fs::read_to_string(&p).unwrap_or_default();
+                    println!("saved {} ({} bytes)\n---\n{}", p.display(), txt.len(), txt.chars().take(300).collect::<String>());
+                }
+                Err(e) => println!("fetch error: {e}"),
+            }
+        }
+    }
+}

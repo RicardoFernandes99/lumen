@@ -1,0 +1,9 @@
+/target
+/vendor/mpv/*.dll
+/vendor/mpv/*.exp
+
+/build.log
+/*.log
+/vendor/mpv/libmpv.def
+/vendor/mpv-old/
+/ui-preview.png

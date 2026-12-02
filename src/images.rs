@@ -1,0 +1,155 @@
+//! Poster / logo loader: downloads in background workers, caches files on disk
+//! (%LOCALAPPDATA%\ferrotv\img), decodes to small thumbnails and hands them to the UI thread.
+
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
+
+const WORKERS: usize = 6;
+const MAX_QUEUE: usize = 160;
+const THUMB_W: u32 = 300;
+const THUMB_H: u32 = 450;
+
+enum Slot {
+    Pending,
+    Ready(Image),
+    Failed,
+}
+
+thread_local! {
+    static CACHE: RefCell<HashMap<String, Slot>> = RefCell::new(HashMap::new());
+    static ON_LOADED: RefCell<Option<Box<dyn Fn(&str, &Image)>>> = const { RefCell::new(None) };
+}
+
+struct Queue {
+    jobs: Mutex<Vec<String>>,
+    cv: Condvar,
+}
+
+static QUEUE: OnceLock<Arc<Queue>> = OnceLock::new();
+
+fn cache_dir() -> PathBuf {
+    let d = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("ferrotv").join("img");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+fn fnv(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Start the workers. `on_loaded` runs on the UI thread whenever an image becomes ready.
+pub fn init(on_loaded: impl Fn(&str, &Image) + 'static) {
+    ON_LOADED.with(|c| *c.borrow_mut() = Some(Box::new(on_loaded)));
+    let q = QUEUE.get_or_init(|| Arc::new(Queue { jobs: Mutex::new(Vec::new()), cv: Condvar::new() })).clone();
+    let dir = cache_dir();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .http_status_as_error(true)
+        .build()
+        .into();
+    for _ in 0..WORKERS {
+        let (q, dir, agent) = (q.clone(), dir.clone(), agent.clone());
+        std::thread::spawn(move || loop {
+            let url = {
+                let mut jobs = q.jobs.lock().unwrap();
+                while jobs.is_empty() {
+                    jobs = q.cv.wait(jobs).unwrap();
+                }
+                jobs.pop().unwrap() // newest first: what the user is looking at now
+            };
+            let buf = fetch(&agent, &dir, &url);
+            let _ = slint::invoke_from_event_loop(move || finish(url, buf));
+        });
+    }
+}
+
+fn fetch(agent: &ureq::Agent, dir: &PathBuf, url: &str) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let path = dir.join(format!("{:016x}", fnv(url)));
+    let bytes = match std::fs::read(&path) {
+        Ok(b) if !b.is_empty() => b,
+        _ => {
+            let mut resp = agent.get(url).call().ok()?;
+            let b = resp.body_mut().with_config().limit(8 * 1024 * 1024).read_to_vec().ok()?;
+            let _ = std::fs::write(&path, &b);
+            b
+        }
+    };
+    let img = image::load_from_memory(&bytes).ok()?;
+    let img = if img.width() > THUMB_W || img.height() > THUMB_H { img.thumbnail(THUMB_W, THUMB_H) } else { img };
+    let rgba = img.to_rgba8();
+    Some(SharedPixelBuffer::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height()))
+}
+
+fn finish(url: String, buf: Option<SharedPixelBuffer<Rgba8Pixel>>) {
+    let img = buf.map(Image::from_rgba8);
+    CACHE.with(|c| {
+        c.borrow_mut().insert(url.clone(), match &img {
+            Some(i) => Slot::Ready(i.clone()),
+            None => Slot::Failed,
+        })
+    });
+    if let Some(img) = img {
+        ON_LOADED.with(|f| {
+            if let Some(f) = &*f.borrow() {
+                f(&url, &img)
+            }
+        });
+    }
+}
+
+/// Cached image, or None (and queue a download if not tried yet). UI thread only.
+pub fn get(url: &str) -> Option<Image> {
+    if url.is_empty() || !(url.starts_with("http://") || url.starts_with("https://")) {
+        return None;
+    }
+    let queue = CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        match c.get(url) {
+            Some(Slot::Ready(i)) => Err(Some(i.clone())),
+            Some(_) => Err(None),
+            None => {
+                c.insert(url.to_string(), Slot::Pending);
+                Ok(())
+            }
+        }
+    });
+    match queue {
+        Err(r) => r,
+        Ok(()) => {
+            if let Some(q) = QUEUE.get() {
+                let mut jobs = q.jobs.lock().unwrap();
+                jobs.push(url.to_string());
+                if jobs.len() > MAX_QUEUE {
+                    // forget the oldest requests (scrolled past); they can be requested again
+                    let excess = jobs.len() - MAX_QUEUE;
+                    let dropped: Vec<String> = jobs.drain(..excess).collect();
+                    CACHE.with(|c| {
+                        let mut c = c.borrow_mut();
+                        for u in dropped {
+                            c.remove(&u);
+                        }
+                    });
+                }
+                q.cv.notify_one();
+            }
+            None
+        }
+    }
+}
+
+/// Cached image without queueing a download. UI thread only.
+pub fn peek(url: &str) -> Option<Image> {
+    CACHE.with(|c| match c.borrow().get(url) {
+        Some(Slot::Ready(i)) => Some(i.clone()),
+        _ => None,
+    })
+}

@@ -1,0 +1,115 @@
+# FerroTV — handoff (2026-12-01)
+
+Lightweight IPTV player for Windows (Xtream Codes) written in **Rust + Slint + libmpv**.
+Main goal: subtitles that actually work, especially **Portuguese (PT-PT and PT-BR)** —
+Xtream TV only sends `pt`, which OpenSubtitles/SubDL return 0 results for.
+
+## Status: working end to end (tested)
+
+| Area | State |
+|---|---|
+| Build | ✅ `.\build.ps1` (debug), `.\build.ps1 -Release`, `.\build.ps1 -Run`, `.\build.ps1 -Test` |
+| Unit tests | ✅ 2/2 (title cleaning, cp1252 → UTF-8 accents) |
+| Login (Xtream `player_api.php`) | ✅ tested against mock server; account saved, auto sign-in on start |
+| Browse Live / Movies / Series, categories, search, seasons/episodes | ✅ tested (mock) |
+| Video playback inside the window (libmpv render API, OpenGL) | ✅ picture + audio, controls drawn on top |
+| Player controls | ✅ play/pause, seek bar, −10s/+30s, fullscreen (button / double-click / `F`), `Esc` back, `Space` pause, `S` subtitles, ←/→ seek |
+| Subtitles: OpenSubtitles (`pt-pt`,`pt-br`) + SubDL (`PT`,`BR_PT`) | ✅ real APIs: Dexter: Resurrection S02E01 → 5 PT results (Xtream TV: 0) |
+| Exact match via TMDB id (from Xtream `get_vod_info` / series info) | ✅ |
+| Download → unzip (picks right SxxEyy from packs) → UTF-8 → load in mpv | ✅ tested in app (pt-PT loaded) and CLI |
+| Load subtitle file from PC (.srt/.ass/.vtt/.zip), sync ±0.5s, Off | ✅ implemented, file picker not clicked through yet |
+| Settings (only subtitle languages + 2 API keys) | ✅ implemented; languages have priority numbers |
+
+## Project layout
+
+```
+src/main.rs     UI wiring, state, playback flow, subtitle flow, test modes
+src/mpv.rs      hand-written libmpv FFI + OpenGL render context (draws under the Slint UI)
+src/xtream.rs   Xtream Codes API client (categories, streams, series episodes, TMDB ids, stream URLs)
+src/subs.rs     OpenSubtitles + SubDL search/download, zip extraction, encoding fix, title cleaning
+src/images.rs   poster/logo loader: 6 workers, disk cache %LOCALAPPDATA%errotv\img, 300x450 thumbnails, lazy per visible grid row
+src/config.rs   config file + LANGUAGES table (per-provider language codes)
+ui/app.slint    all screens: login, browse, settings, player + subtitle panel
+build.rs        compiles Slint, links libmpv, copies libmpv-2.dll next to the exe/tests
+build.ps1       build script (uses rustup's toolchain, generates libmpv.dll.a if missing)
+tools/mock_xtream.py   fake Xtream server for testing (user test / pass test)
+tools/test-opensubs.ps1  standalone OpenSubtitles language-code tester
+vendor/mpv/     libmpv-2.dll (copied from the Xtream TV install, LGPL) + libmpv.dll.a import lib
+```
+
+## Toolchain (important)
+
+- Uses **rustup Rust 1.100.1, GNU target** (`stable-x86_64-pc-windows-gnu`) in `%USERPROFILE%\.cargo`.
+  `build.ps1` puts it first on PATH. The old standalone *Rust 1.90 MSVC* in Program Files is still
+  installed — don't use it (too old for Slint 1.19, and MSVC needs the Windows SDK, which isn't installed).
+- Build from **PowerShell**, not Git Bash (Git Bash's `link` command breaks linking).
+- `vendor/mpv/libmpv.dll.a` is generated with MSYS2 `gendef` + `dlltool` (C:\msys64\ucrt64\bin).
+- First build takes a few minutes; incremental builds ~5–10 s.
+
+## Config & data
+
+- Settings: `%APPDATA%\ferrotv\config.json` (account, API keys, subtitle languages in priority order).
+  ⚠️ It currently contains the **mock test account (127.0.0.1:8899)** → in the app go to
+  **Settings → Sign out**, then sign in with the real provider.
+- Downloaded subtitles: `%LOCALAPPDATA%\ferrotv\subs\`.
+- The OpenSubtitles and SubDL keys were pasted in chat during development → consider generating new ones
+  and saving them in Settings.
+
+## Test / debug helpers
+
+```powershell
+# play any file/URL directly, skipping login
+.\target\debug\ferrotv.exe --play "C:\path\video.mp4" "Some Title (2018)" [tmdb_id]
+
+# subtitle search from the command line (uses config keys, or env FERRO_OS_KEY / FERRO_SUBDL_KEY)
+$env:FERRO_TMDB="259909"; $env:FERRO_FETCH="1"
+.\target\debug\ferrotv.exe --sub-test "Dexter: Resurrection" 2 1
+
+# fake provider for UI testing (then sign in with http://127.0.0.1:8899, test / test)
+python tools\mock_xtream.py C:\path\video.mp4 8899
+```
+
+Env vars: `FERRO_MPV_LOG=<file>` (verbose mpv log), `FERRO_HWDEC=<mode>` (default `no`),
+`FERRO_LANGS=pt-PT,pt-BR,en` (CLI test only).
+
+## Known issues / decisions
+
+1. **Hardware decoding is OFF by default.** Root cause found 2026-12-02: it was NOT the libmpv build.
+   **NV12 frames render corrupted through our GLES render context** — even from the software decoder
+   (`FERRO_MPV_OPTS="vf=format=nv12"` reproduces it). Any `FERRO_HWDEC` mode now automatically gets
+   `vf=format=yuv420p`, which renders clean with `*-copy` modes. Native modes (`nvdec`, `d3d11va`)
+   are still broken. Software stays default: 1080p H.264 = ~6% CPU vs ~19% for hwdec-copy + conversion.
+   Proper fix would be finding why NV12 (two-plane, RG texture) uploads break in GLES.
+2. **Video starts only after the GL context exists.** mpv fails to open its video output if
+   `loadfile` runs before the first render ("No render context set"); handled with `PENDING_URL`
+   in `main.rs` — keep this in mind if playback code is refactored.
+3. GL state from the UI renderer is reset before each mpv frame (`GlReset` in `mpv.rs`).
+4. Clicking the video **toggles** controls; controls auto-hide after 4 s; mouse movement shows them.
+5. Some symbols are missing from the default font — use text labels on buttons (✕ was replaced by "Close").
+6. Title-only OpenSubtitles searches are filtered by the result's film title (to drop "Air Strike"
+   style false matches). Searches by TMDB id are exact and preferred.
+
+## TODO (suggested order)
+
+1. ~~Official libmpv build~~ ✅ done 2026-12-02 (shinchiro 20261111; old DLL kept in `vendor/mpv-old/`).
+   build.rs now recopies the DLL when it changes. Debug env `FERRO_MPV_OPTS="k=v;k2=v2"` added.
+2. ~~Small UI fixes~~ ✅ done 2026-12-02 (Close label, controls on mouse move, click-to-hide fixed).
+3. Test with the **real IPTV account**: big category lists (thousands of items), live `.ts` streams,
+   series with odd episode JSON.
+4. ~~Posters~~ ✅ 2026-12-02: new UI (sidebar + poster grid, channel-logo tiles, episode rows, orange accent).
+   Titles shown without provider tags (`xtream::display_name`), ratings rounded. Still to do: favourites, resume position.
+   Mock server now serves 40+ filler titles with generated artwork.
+5. Optional: OpenSubtitles username/password (higher download quota), audio track picker.
+6. Packaging: `.\build.ps1 -Release` → `target\release\ferrotv.exe` + `libmpv-2.dll` (release build
+   hides the console window). **The user wants FerroTV as a proper installed app** (installer, Start menu entry) — plan for it.
+7. `git init` + first commit (nothing is committed yet).
+
+## Future platforms (user wants these after Windows)
+
+- **Android (phone + maybe Android TV):** Slint supports Android; libmpv has Android builds (mpv-android).
+  xtream.rs / subs.rs / config.rs port as-is. Needs touch/remote input + APK packaging.
+- **Samsung TV (Tizen):** third-party apps are web apps (.wgt) → no Slint/libmpv. Needs a web UI + Samsung AVPlay
+  for video/subtitles. Rust core could be reused via WebAssembly; check CORS for subtitle APIs (may need a proxy).
+  Sideload via TV developer mode for personal use.
+- ⇒ Keep platform-independent logic (Xtream, subtitles, config) free of UI/mpv code; consider moving it
+  into a `ferrotv-core` crate.
