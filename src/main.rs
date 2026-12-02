@@ -905,6 +905,7 @@ fn render_epg(ui: &AppWindow) {
         s.epg
             .iter()
             .filter(|e| e.end > now)
+            .take(10) // what's on now + the next few, not the whole 36 h
             .map(|e| {
                 let live = e.start <= now && now < e.end;
                 EpgData {

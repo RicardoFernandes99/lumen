@@ -463,6 +463,22 @@ component SetIcon inherits Rectangle {
     }
 }
 
+// Rounded search field used everywhere (top bar, categories, grid header).
+component SearchBox inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    callback edited(string);
+    height: 38px;
+    border-radius: self.height / 2;
+    background: ti.has-focus ? #ffffff1a : #ffffff0c;
+    border-width: 1px; border-color: ti.has-focus ? #ffffff50 : #ffffff14;
+    Path { x: 14px; y: (parent.height - 13px) / 2; width: 13px; height: 13px;
+           commands: "M 6 0 A 6 6 0 1 0 6 12 A 6 6 0 1 0 6 0 M 10.5 10.5 L 14 14"; stroke: #ffffff80; stroke-width: 1.5px; fill: transparent; }
+    if root.text == "" : Text { x: 38px; height: parent.height; text: root.placeholder; color: #ffffff55; font-size: 13px; vertical-alignment: center; }
+    ti := TextInput { x: 38px; width: parent.width - 50px; height: parent.height; single-line: true; vertical-alignment: center;
+                      text <=> root.text; color: white; font-size: 13px; edited => { root.edited(self.text); } }
+}
+
 // Section heading for home rows.
 component RowTitle inherits Text {
     color: Theme.text; font-size: 19px; font-weight: 800;
@@ -905,9 +921,9 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                LineEdit {
-                    y: 4px; height: 38px; width: root.tab == "live" ? 190px : 260px;
-                    placeholder-text: root.tab == "live" ? "Search channels" : "Search in this category";
+                SearchBox {
+                    y: 4px; width: root.tab == "live" ? 170px : 260px;
+                    placeholder: root.tab == "live" ? "Search channels" : "Search in this category";
                     text <=> root.search;
                     edited(t) => { root.search-changed(t); }
                 }
@@ -1021,6 +1037,7 @@ export component AppWindow inherits Window {
                                     icon: root.paused ? "play" : "pause"; primary: true; size: 58px; clicked => { root.toggle-pause(); } }
                                 // volume + fullscreen at the bottom
                                 HorizontalLayout { y: parent.height - 56px; height: 44px; padding-left: 12px; padding-right: 12px; spacing: 8px;
+                                    RoundButton { icon: root.paused ? "play" : "pause"; size: 40px; clicked => { root.toggle-pause(); } }
                                     RoundButton { icon: root.muted || root.volume == 0 ? "mute" : "vol"; size: 40px; clicked => { root.toggle-mute(); } }
                                     SeekBar { y: 10px; width: 120px; value: root.muted ? 0 : root.volume; maximum: 100; seek(v) => { root.set-volume(v); } }
                                     Rectangle { horizontal-stretch: 1; }
@@ -1038,7 +1055,7 @@ export component AppWindow inherits Window {
                     if root.live-preview : ListView {
                         vertical-stretch: 1;
                         for g in root.epg : Rectangle {
-                            height: g.now ? (g.desc != "" ? 104px : 74px) : 54px;
+                            height: g.now ? 74px : 50px;
                             Rectangle {
                                 y: 2px; height: parent.height - 4px; border-radius: 12px;
                                 background: g.now ? #ffffff14 : transparent;
@@ -1051,7 +1068,6 @@ export component AppWindow inherits Window {
                                     }
                                     VerticalLayout { horizontal-stretch: 1; spacing: 4px; alignment: start;
                                         Text { text: g.title; color: g.now ? white : #d3d8e0; font-size: 14px; font-weight: g.now ? 800 : 500; overflow: elide; }
-                                        if g.now && g.desc != "" : Text { text: g.desc; color: #aab2c2; font-size: 12px; wrap: word-wrap; overflow: elide; max-height: 34px; }
                                         if g.now : Rectangle { height: 4px; border-radius: 2px; background: #ffffff24;
                                             Rectangle { x: 0; width: parent.width * min(1, g.progress); border-radius: 2px; background: white; } }
                                     }
