@@ -17,6 +17,9 @@ chardetng = "1"
 rfd = "0.18"
 dirs = "7"
 regex = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+base64 = "0.22"
+quick-xml = "0.37"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 
 [build-dependencies]

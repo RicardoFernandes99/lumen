@@ -77,6 +77,65 @@ pub struct Item {
     pub genre: String,
     pub year: String,
     pub backdrop: String,
+    /// live: XMLTV channel id for the TV guide
+    pub epg_id: String,
+}
+
+/// One TV guide entry (times are unix seconds).
+#[derive(Clone, Debug, Default)]
+pub struct EpgItem {
+    pub title: String,
+    pub desc: String,
+    pub start: i64,
+    pub end: i64,
+}
+
+fn b64(s: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(s.trim())
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_else(|| s.to_string())
+}
+
+/// Parsed XMLTV guide: programmes by channel id, and channel ids by normalised display name.
+#[derive(Default)]
+pub struct XmlTv {
+    pub progs: std::collections::HashMap<String, Vec<EpgItem>>,
+    pub names: std::collections::HashMap<String, Vec<String>>,
+}
+
+impl XmlTv {
+    /// Guide for a channel: by its epg id, else by matching its name ("MEO: RTP 1 ᴿᴬᵂ" ~ "RTP 1 HD").
+    pub fn lookup(&self, epg_id: &str, name: &str) -> Option<&Vec<EpgItem>> {
+        if let Some(v) = self.progs.get(epg_id).filter(|_| !epg_id.is_empty()) {
+            return Some(v);
+        }
+        let ids = self.names.get(&norm_channel(name))?;
+        let with_data: Vec<&String> = ids.iter().filter(|i| self.progs.contains_key(*i)).collect();
+        // prefer Portuguese guide entries (".pt"), else the first that has programmes
+        let pick = with_data.iter().find(|i| i.to_lowercase().ends_with(".pt")).or(with_data.first())?;
+        self.progs.get(*pick)
+    }
+}
+
+/// "MEO: RTP 1 ᴿᴬᵂ" / "RTP 1 HD" / "PT | RTP1 FHD" -> "rtp1"
+pub fn norm_channel(name: &str) -> String {
+    let after = name.rsplit([':', '|']).next().unwrap_or(name);
+    let mut n: String = after.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
+    loop {
+        let before = n.len();
+        for suf in ["fhd", "uhd", "hevc", "hd", "sd", "4k", "raw", "pt"] {
+            if n.len() > suf.len() + 1 && n.ends_with(suf) {
+                n.truncate(n.len() - suf.len());
+            }
+        }
+        if n.len() == before {
+            break;
+        }
+    }
+    n
 }
 
 /// get_series_info: details + episodes.
@@ -237,6 +296,7 @@ impl Client {
                 genre: s(it, "genre"),
                 year: year_of(&raw, &date),
                 backdrop: first_str(it.get("backdrop_path")),
+                epg_id: s(it, "epg_channel_id"),
                 id,
                 name: if kind == Kind::Live { raw } else { display_name(&raw) },
                 ext: if ext.is_empty() { "mp4".into() } else { ext },
@@ -252,6 +312,126 @@ impl Client {
             });
         }
         Ok(out)
+    }
+
+    /// TV guide for a live channel: current + next programmes.
+    /// Tries get_short_epg, then the full-day get_simple_data_table (some servers only fill that one).
+    pub fn short_epg(&self, stream_id: &str, limit: usize) -> Vec<EpgItem> {
+        let dump = std::env::var("FERRO_EPG_DUMP").is_ok();
+        let mut raw = String::new();
+        for action in [format!("get_short_epg&stream_id={}&limit={limit}", enc(stream_id)), format!("get_simple_data_table&stream_id={}", enc(stream_id))] {
+            let v = match get_json(&self.agent, &self.api(&format!("&action={action}"))) {
+                Ok(v) => v,
+                Err(e) => {
+                    raw.push_str(&format!("{}: error {e}
+", action.split('&').next().unwrap_or("")));
+                    continue;
+                }
+            };
+            if dump {
+                let t = v.to_string();
+                raw.push_str(&format!("{}: {}
+", action.split('&').next().unwrap_or(""), &t[..t.len().min(3000)]));
+            }
+            let list = v.get("epg_listings").and_then(|l| l.as_array()).cloned().unwrap_or_default();
+            let mut out: Vec<EpgItem> = list
+                .iter()
+                .filter_map(|e| {
+                    let start: i64 = s(e, "start_timestamp").parse().ok()?;
+                    let end: i64 = { let x = s(e, "stop_timestamp"); if x.is_empty() { s(e, "end_timestamp") } else { x } }.parse().ok()?;
+                    Some(EpgItem { title: b64(&s(e, "title")), desc: b64(&s(e, "description")), start, end })
+                })
+                .filter(|e| e.end > now())
+                .collect();
+            out.sort_by_key(|e| e.start);
+            out.dedup_by_key(|e| e.start);
+            if !out.is_empty() {
+                out.truncate(limit);
+                if dump { let _ = std::fs::write(std::env::temp_dir().join("ferro-epg.json"), &raw); }
+                return out;
+            }
+        }
+        if dump { let _ = std::fs::write(std::env::temp_dir().join("ferro-epg.json"), &raw); }
+        Vec::new()
+    }
+
+    /// Full XMLTV guide (xmltv.php), keeping only programmes from now to +36 h, by channel id.
+    pub fn xmltv(&self) -> Result<XmlTv, String> {
+        use quick_xml::events::Event;
+        let url = format!("{}/xmltv.php?username={}&password={}", self.acc.server, enc(&self.acc.username), enc(&self.acc.password));
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(180))).user_agent("ferrotv/0.1").build().into();
+        let resp = agent.get(&url).call().map_err(|e| e.to_string())?;
+        let reader = std::io::BufReader::new(resp.into_body().into_reader());
+        let mut xml = quick_xml::Reader::from_reader(reader);
+        let (from, to) = (now(), now() + 36 * 3600);
+        let parse_t = |t: &str| chrono::DateTime::parse_from_str(t.trim(), "%Y%m%d%H%M%S %z").map(|d| d.timestamp()).ok();
+        let mut map: std::collections::HashMap<String, Vec<EpgItem>> = std::collections::HashMap::new();
+        let mut buf = Vec::new();
+        let mut cur: Option<(String, EpgItem)> = None;
+        let mut field = 0u8; // 1 = title, 2 = desc, 3 = channel display-name
+        let mut names: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+        let mut chan_id = String::new();
+        loop {
+            match xml.read_event_into(&mut buf) {
+                Ok(Event::Start(e)) => match e.name().as_ref() {
+                    b"programme" => {
+                        let (mut ch, mut st, mut en) = (String::new(), 0, 0);
+                        for a in e.attributes().flatten() {
+                            let v = a.unescape_value().map(|x| x.to_string()).unwrap_or_default();
+                            match a.key.as_ref() {
+                                b"channel" => ch = v,
+                                b"start" => st = parse_t(&v).unwrap_or(0),
+                                b"stop" => en = parse_t(&v).unwrap_or(0),
+                                _ => {}
+                            }
+                        }
+                        cur = (en > from && st < to).then(|| (ch, EpgItem { start: st, end: en, ..Default::default() }));
+                    }
+                    b"channel" => {
+                        chan_id = e.attributes().flatten().find(|a| a.key.as_ref() == b"id")
+                            .and_then(|a| a.unescape_value().ok().map(|x| x.to_string())).unwrap_or_default();
+                    }
+                    b"display-name" if !chan_id.is_empty() => field = 3,
+                    b"title" if cur.is_some() => field = 1,
+                    b"desc" if cur.is_some() => field = 2,
+                    _ => {}
+                },
+                Ok(Event::Text(t)) if field == 3 => {
+                    if let Ok(txt) = t.unescape() {
+                        let n = norm_channel(&txt);
+                        if !n.is_empty() {
+                            let ids = names.entry(n).or_default();
+                            if !ids.contains(&chan_id) { ids.push(chan_id.clone()); }
+                        }
+                    }
+                }
+                Ok(Event::Text(t)) if field > 0 => {
+                    if let (Some((_, it)), Ok(txt)) = (cur.as_mut(), t.unescape()) {
+                        if field == 1 && it.title.is_empty() { it.title = txt.to_string(); }
+                        if field == 2 && it.desc.is_empty() { it.desc = txt.to_string(); }
+                    }
+                }
+                Ok(Event::End(e)) => match e.name().as_ref() {
+                    b"title" | b"desc" | b"display-name" => field = 0,
+                    b"channel" => chan_id.clear(),
+                    b"programme" => {
+                        if let Some((ch, it)) = cur.take() {
+                            map.entry(ch).or_default().push(it);
+                        }
+                    }
+                    _ => {}
+                },
+                Ok(Event::Eof) => break,
+                Err(e) => return Err(format!("guide: {e}")),
+                _ => {}
+            }
+            buf.clear();
+        }
+        for v in map.values_mut() {
+            v.sort_by_key(|e| e.start);
+            v.dedup_by_key(|e| e.start);
+        }
+        Ok(XmlTv { progs: map, names })
     }
 
     /// Backdrop, plot, genre... for one movie.
@@ -411,6 +591,10 @@ mod tests {
         assert_eq!(d("4K-OSN+ - And Just Like That... (2021)"), "And Just Like That... (2021)");
         assert_eq!(super::episode_title("4K-OSN+ - And Just Like That... (2021) (US) - S01E01 - Hello It's Me", 1, 1), "Hello It's Me");
         assert_eq!(super::episode_title("Pilot", 1, 1), "Pilot");
+        assert_eq!(super::norm_channel("MEO: RTP 1 ᴿᴬᵂ"), "rtp1");
+        assert_eq!(super::norm_channel("RTP 1 HD"), "rtp1");
+        assert_eq!(super::norm_channel("VO: SIC NOTÍCIAS ᴴᴰ"), "sicnotcias");
+        assert_eq!(super::norm_channel("SIC Notícias"), "sicnotcias");
         assert_eq!(super::episode_title("Show - S01E02", 1, 2), "");
     }
 }

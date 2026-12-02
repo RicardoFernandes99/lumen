@@ -11,6 +11,7 @@ export struct DetailsData { kind: string, title: string, meta: string, rating: s
 export struct SeasonData { num: int, count: int }
 export struct EpisodeData { num: string, title: string, plot: string, duration: string, image: image, has-image: bool, progress: float, up-next: bool }
 export struct TrackData { id: int, label: string, sub: string, selected: bool }
+export struct EpgData { time: string, title: string, desc: string, now: bool, progress: float }
 export struct LangData { code: string, name: string, order: int }
 
 global Theme {
@@ -462,7 +463,11 @@ export component AppWindow inherits Window {
     callback toggle-preview-fav();
     out property <length> win-w: self.width;
     out property <length> win-h: self.height;
-    out property <length> pv-w: max(320px, min(600px, self.width * 0.36));
+    out property <length> pv-w: max(380px, min(1100px, self.width * 0.46));
+    in property <[EpgData]> epg;
+    in property <bool> epg-empty: true;
+    in property <bool> epg-loading;
+    callback fullscreen-preview();
     out property <length> pv-h: self.pv-w * 9 / 16;
     out property <length> pv-x: self.width - self.pv-w - 28px;
     out property <length> pv-y: 72px + 22px;
@@ -713,8 +718,8 @@ export component AppWindow inherits Window {
                     }
                 }
                 LineEdit {
-                    y: 4px; height: 38px; width: 300px;
-                    placeholder-text: "Search in this category";
+                    y: 4px; height: 38px; width: root.tab == "live" ? 190px : 300px;
+                    placeholder-text: root.tab == "live" ? "Search channels" : "Search in this category";
                     text <=> root.search;
                     edited(t) => { root.search-changed(t); }
                 }
@@ -790,10 +795,10 @@ export component AppWindow inherits Window {
             }
         }
 
-                // live: preview column
+                // live: preview column (video shows through the box; controls appear on hover)
                 if root.tab == "live" : VerticalLayout {
                     width: root.pv-w + 28px;
-                    padding-right: 28px; padding-top: 22px; spacing: 16px; alignment: start;
+                    padding-right: 28px; padding-top: 22px; spacing: 14px;
                     Rectangle {
                         height: root.pv-h;
                         background: root.live-preview ? transparent : #ffffff08;
@@ -806,18 +811,68 @@ export component AppWindow inherits Window {
                             width: pmt.preferred-width + 28px; height: 34px; border-radius: 17px; background: #000000b0;
                             pmt := Text { text: root.player-msg; color: white; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
                         }
-                        TouchArea { double-clicked => { root.watch-preview(); } }
+                        pvt := TouchArea {
+                            double-clicked => { root.fullscreen-preview(); }
+                            // hover overlay
+                            Rectangle {
+                                visible: root.live-preview && (pvt.has-hover || root.paused);
+                                Rectangle { y: 0; height: 70px; background: @linear-gradient(180deg, #000000a0 0%, #00000000 100%); }
+                                Rectangle { y: parent.height - 80px; height: 80px; background: @linear-gradient(0deg, #000000c0 0%, #00000000 100%); }
+                                // channel name + favourite
+                                HorizontalLayout { y: 12px; height: 40px; padding-left: 16px; padding-right: 12px; spacing: 10px;
+                                    Rectangle { y: 9px; width: 40px; height: 20px; border-radius: 5px; background: Theme.danger;
+                                        Text { text: "LIVE"; color: white; font-size: 10px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
+                                    Text { text: root.preview-title; color: white; font-size: 14px; font-weight: 700; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                    Rectangle { width: 40px; height: 40px; border-radius: 20px; background: fva.has-hover ? #000000e0 : #00000090;
+                                        Text { text: "★"; font-size: 18px; color: root.preview-fav ? #ffd166 : (fva.has-hover ? white : #ffffffb0);
+                                               horizontal-alignment: center; vertical-alignment: center; }
+                                        fva := TouchArea { clicked => { root.toggle-preview-fav(); } mouse-cursor: pointer; } }
+                                }
+                                // play / pause in the middle
+                                RoundButton { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                    icon: root.paused ? "play" : "pause"; primary: true; size: 58px; clicked => { root.toggle-pause(); } }
+                                // volume + fullscreen at the bottom
+                                HorizontalLayout { y: parent.height - 56px; height: 44px; padding-left: 12px; padding-right: 12px; spacing: 8px;
+                                    RoundButton { icon: root.muted || root.volume == 0 ? "mute" : "vol"; size: 40px; clicked => { root.toggle-mute(); } }
+                                    SeekBar { y: 10px; width: 120px; value: root.muted ? 0 : root.volume; maximum: 100; seek(v) => { root.set-volume(v); } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    RoundButton { icon: "full"; size: 40px; clicked => { root.fullscreen-preview(); } }
+                                }
+                            }
+                        }
                     }
-                    if root.live-preview : HorizontalLayout { spacing: 10px;
-                        Rectangle { y: 4px; width: 44px; height: 22px; border-radius: 6px; background: Theme.danger;
-                            Text { text: "LIVE"; color: white; font-size: 11px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
-                        Text { text: root.preview-title; color: white; font-size: 18px; font-weight: 800; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                    // TV guide
+                    if root.live-preview : HorizontalLayout { spacing: 10px; height: 26px;
+                        Text { text: "TV Guide"; color: white; font-size: 17px; font-weight: 800; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: root.preview-title; color: Theme.dim; font-size: 12px; vertical-alignment: center; overflow: elide; }
                     }
-                    if root.live-preview : HorizontalLayout { spacing: 10px; alignment: start;
-                        PillButton { label: "Watch fullscreen"; primary: true; icon: "play"; clicked => { root.watch-preview(); } }
-                        PillButton { label: root.preview-fav ? "In my list" : "My list"; icon: root.preview-fav ? "star-on" : "star"; clicked => { root.toggle-preview-fav(); } }
+                    if root.live-preview && root.epg-empty : Text { text: root.epg-loading ? "Loading the TV guide…" : "No guide information for this channel."; color: Theme.dim; font-size: 12px; }
+                    if root.live-preview : ListView {
+                        vertical-stretch: 1;
+                        for g in root.epg : Rectangle {
+                            height: g.now ? (g.desc != "" ? 104px : 74px) : 54px;
+                            Rectangle {
+                                y: 2px; height: parent.height - 4px; border-radius: 12px;
+                                background: g.now ? #ffffff14 : transparent;
+                                border-width: g.now ? 1px : 0px; border-color: #ffffff1c;
+                                HorizontalLayout { padding: 12px; spacing: 14px;
+                                    VerticalLayout { width: 96px; spacing: 6px; alignment: start;
+                                        Text { text: g.time; color: g.now ? white : #ffffff88; font-size: 12px; font-weight: 700; }
+                                        if g.now : Rectangle { width: 44px; height: 18px; border-radius: 9px; background: white;
+                                            Text { text: "NOW"; color: #0b0e14; font-size: 10px; font-weight: 900; letter-spacing: 1px; horizontal-alignment: center; vertical-alignment: center; } }
+                                    }
+                                    VerticalLayout { horizontal-stretch: 1; spacing: 4px; alignment: start;
+                                        Text { text: g.title; color: g.now ? white : #d3d8e0; font-size: 14px; font-weight: g.now ? 800 : 500; overflow: elide; }
+                                        if g.now && g.desc != "" : Text { text: g.desc; color: #aab2c2; font-size: 12px; wrap: word-wrap; overflow: elide; max-height: 34px; }
+                                        if g.now : Rectangle { height: 4px; border-radius: 2px; background: #ffffff24;
+                                            Rectangle { x: 0; width: parent.width * min(1, g.progress); border-radius: 2px; background: white; } }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    Text { text: "Tip: double-click a channel (or the preview) to watch fullscreen. Esc comes back here."; color: #ffffff55; font-size: 11px; wrap: word-wrap; }
+                    if !root.live-preview : Text { text: "Tip: double-click a channel to watch it fullscreen. Esc comes back here."; color: #ffffff55; font-size: 11px; wrap: word-wrap; }
+                    if !root.live-preview : Rectangle { vertical-stretch: 1; }
                 }
             }
 

@@ -81,6 +81,11 @@ struct State {
     /// live channel playing in the small preview on the Live TV page
     preview: Option<Item>,
     margins: [i32; 4],
+    epg: Vec<xtream::EpgItem>,
+    epg_fetched: Option<Instant>,
+    /// full XMLTV guide (once per session), by channel id
+    xmltv: Option<Rc<xtream::XmlTv>>,
+    xmltv_loading: bool,
 }
 
 struct Details {
@@ -237,6 +242,12 @@ fn load_category(ui: &AppWindow, idx: i32) {
             Ok(items) => {
                 with(|s| s.items = items);
                 refresh_items(ui);
+                // Live TV: start the first channel in the preview if nothing is playing yet
+                if ui.get_tab() == "live" && with(|s| s.preview.is_none()) {
+                    if let Some(first) = with(|s| s.shown.first().and_then(|&i| s.items.get(i).cloned())) {
+                        preview_live(ui, first, 0);
+                    }
+                }
             }
             Err(e) => ui.set_status(format!("Could not load list: {e}").into()),
         }
@@ -717,6 +728,8 @@ fn preview_live(ui: &AppWindow, item: Item, row: i32) {
         s.client.as_ref().map(|c| c.stream_url(&item)).unwrap_or_default()
     });
     ui.set_preview_title(item.name.clone().into());
+    ui.set_epg(model(vec![]));
+    load_epg(ui);
     ui.set_preview_fav(with(|s| s.lib.is_fav("live", &item.id)));
     ui.set_player_msg("Loading…".into());
     ui.set_live_preview(true);
@@ -729,6 +742,80 @@ fn preview_live(ui: &AppWindow, item: Item, row: i32) {
         PENDING_URL.with(|p| *p.borrow_mut() = Some(url));
     }
     ui.window().request_redraw();
+}
+
+/// TV guide for the channel in the preview: the XMLTV guide when we have it, else the API.
+fn load_epg(ui: &AppWindow) {
+    let Some((client, id, epg_id, name, xml)) = with(|s| {
+        s.epg_fetched = Some(Instant::now());
+        let p = s.preview.as_ref()?;
+        Some((s.client.clone()?, p.id.clone(), p.epg_id.clone(), p.name.clone(), s.xmltv.clone()))
+    }) else { return };
+    if let Some(list) = xml.as_ref().and_then(|m| m.lookup(&epg_id, &name)) {
+        let list = list.clone();
+        with(|s| s.epg = list);
+        render_epg(ui);
+        return;
+    }
+    if xml.is_none() {
+        load_xmltv(ui);
+    }
+    let for_id = id.clone();
+    bg(ui, move || client.short_epg(&id, 12), move |ui, list| {
+        if with(|s| s.preview.as_ref().map(|p| p.id != for_id).unwrap_or(true)) || (list.is_empty() && with(|s| !s.epg.is_empty())) {
+            return;
+        }
+        with(|s| s.epg = list);
+        render_epg(ui);
+    });
+}
+
+fn load_xmltv(ui: &AppWindow) {
+    let Some(client) = with(|s| {
+        if s.xmltv.is_some() || s.xmltv_loading {
+            return None;
+        }
+        s.xmltv_loading = true;
+        s.client.clone()
+    }) else { return };
+    ui.set_epg_loading(true);
+    bg(ui, move || client.xmltv(), |ui, r| {
+        ui.set_epg_loading(false);
+        with(|s| s.xmltv_loading = false);
+        let map = r.unwrap_or_else(|e| {
+            if std::env::var("FERRO_EPG_DUMP").is_ok() {
+                let _ = std::fs::write(std::env::temp_dir().join("ferro-xmltv-error.txt"), &e);
+            }
+            eprintln!("xmltv: {e}");
+            xtream::XmlTv::default()
+        });
+        with(|s| s.xmltv = Some(Rc::new(map)));
+        load_epg(ui);
+    });
+}
+
+fn render_epg(ui: &AppWindow) {
+    use chrono::{Local, TimeZone};
+    let now = chrono::Utc::now().timestamp();
+    let hm = |t: i64| Local.timestamp_opt(t, 0).single().map(|d| d.format("%H:%M").to_string()).unwrap_or_default();
+    let rows: Vec<EpgData> = with(|s| {
+        s.epg
+            .iter()
+            .filter(|e| e.end > now)
+            .map(|e| {
+                let live = e.start <= now && now < e.end;
+                EpgData {
+                    time: format!("{} – {}", hm(e.start), hm(e.end)).into(),
+                    title: e.title.clone().into(),
+                    desc: e.desc.clone().into(),
+                    now: live,
+                    progress: if live { (now - e.start) as f32 / (e.end - e.start).max(1) as f32 } else { 0.0 },
+                }
+            })
+            .collect()
+    });
+    ui.set_epg_empty(rows.is_empty());
+    ui.set_epg(model(rows));
 }
 
 /// From the preview to the full player, without reloading the stream.
@@ -1363,6 +1450,10 @@ fn home_forget(ui: &AppWindow, idx: i32) {
 fn tick(ui: &AppWindow) {
     if ui.get_live_preview() && ui.get_screen() != "player" {
         set_video_margins(ui, true); // follows window resizes
+        let stale = with(|s| s.epg_fetched.map(|t| t.elapsed() > Duration::from_secs(60)).unwrap_or(true));
+        if stale {
+            load_epg(ui); // keeps "now" and the progress bar current
+        }
     }
     if ui.get_screen() != "player" && !ui.get_live_preview() {
         return;
@@ -2075,9 +2166,16 @@ fn main() -> Result<(), slint::PlatformError> {
             let ui = w.unwrap();
             open_item(&ui, row);
             watch_preview(&ui);
+            ui.window().set_fullscreen(true);
         });
         let w = ui.as_weak();
         ui.on_watch_preview(move || watch_preview(&w.unwrap()));
+        let w = ui.as_weak();
+        ui.on_fullscreen_preview(move || {
+            let ui = w.unwrap();
+            watch_preview(&ui);
+            ui.window().set_fullscreen(true);
+        });
         let w = ui.as_weak();
         ui.on_toggle_preview_fav(move || preview_fav(&w.unwrap()));
         let w = ui.as_weak();
