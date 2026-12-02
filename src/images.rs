@@ -1,5 +1,5 @@
 //! Poster / logo loader: downloads in background workers, caches files on disk
-//! (%LOCALAPPDATA%\ferrotv\img), decodes to small thumbnails and hands them to the UI thread.
+//! (%LOCALAPPDATA%\lumen\img), decodes to small thumbnails and hands them to the UI thread.
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::cell::RefCell;
@@ -36,7 +36,7 @@ struct Queue {
 static QUEUE: OnceLock<Arc<Queue>> = OnceLock::new();
 
 fn cache_dir() -> PathBuf {
-    let d = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("ferrotv").join("img");
+    let d = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("lumen").join("img");
     let _ = std::fs::create_dir_all(&d);
     d
 }

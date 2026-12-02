@@ -39,13 +39,13 @@ impl Default for Config {
 }
 
 pub fn app_dir() -> PathBuf {
-    let d = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("ferrotv");
+    let d = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("lumen");
     let _ = std::fs::create_dir_all(&d);
     d
 }
 
 pub fn subs_dir() -> PathBuf {
-    let d = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("ferrotv").join("subs");
+    let d = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("lumen").join("subs");
     let _ = std::fs::create_dir_all(&d);
     d
 }

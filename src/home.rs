@@ -30,7 +30,7 @@ pub struct CacheFile {
 }
 
 fn cache_dir() -> PathBuf {
-    let d = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("ferrotv");
+    let d = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("lumen");
     let _ = std::fs::create_dir_all(&d);
     d
 }

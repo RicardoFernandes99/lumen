@@ -176,7 +176,7 @@ impl Mpv {
             m.set_option("cache", "yes");
             m.set_option("demuxer-max-bytes", "150MiB");
             m.set_option("network-timeout", "20");
-            m.set_option("user-agent", "ferrotv/0.1");
+            m.set_option("user-agent", "lumen/0.1");
             if let Ok(log) = std::env::var("FERRO_MPV_LOG") {
                 m.set_option("log-file", &log);
                 m.set_option("msg-level", "all=v");

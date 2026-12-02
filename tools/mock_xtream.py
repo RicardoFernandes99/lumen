@@ -1,4 +1,4 @@
-"""Tiny fake Xtream Codes server for testing FerroTV without a real provider.
+"""Tiny fake Xtream Codes server for testing Lumen without a real provider.
 
 Usage:  python tools/mock_xtream.py <video.mp4> [port]
 Login in the app with server http://127.0.0.1:8899, username "test", password "test".

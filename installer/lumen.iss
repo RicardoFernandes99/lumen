@@ -1,28 +1,28 @@
-; FerroTV installer (Inno Setup 6).
-; Build:  .\build.ps1 -Release   then   ISCC installer\ferrotv.iss
-; Output: installer\Output\FerroTV-Setup-<version>.exe
+; Lumen installer (Inno Setup 6).
+; Build:  .\build.ps1 -Release   then   ISCC installer\lumen.iss
+; Output: installer\Output\Lumen-Setup-<version>.exe
 ;
-; Installs per user (no admin prompt) into %LOCALAPPDATA%\Programs\FerroTV,
+; Installs per user (no admin prompt) into %LOCALAPPDATA%\Programs\Lumen,
 ; adds Start menu (and optional desktop) shortcuts and an uninstaller.
-; Settings, watch history and caches live in %APPDATA% / %LOCALAPPDATA%\ferrotv and are kept on uninstall.
+; Settings, watch history and caches live in %APPDATA% / %LOCALAPPDATA%\lumen and are kept on uninstall.
 
-#define AppName "FerroTV"
+#define AppName "Lumen"
 #define AppVersion "0.1.0"
-#define AppExe "ferrotv.exe"
+#define AppExe "lumen.exe"
 
 [Setup]
-AppId={{6B3C1F2E-8F2A-4C7D-9E51-FE770A1F7C11}
+AppId={{2D9A7E41-5C3B-4F8E-A1D6-7B4E2C9F0A35}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
-AppPublisher=FerroTV
+AppPublisher=Lumen
 DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=Output
-OutputBaseFilename=FerroTV-Setup-{#AppVersion}
-SetupIconFile=..\assets\ferrotv.ico
+OutputBaseFilename=Lumen-Setup-{#AppVersion}
+SetupIconFile=..\assets\lumen.ico
 UninstallDisplayIcon={app}\{#AppExe}
 Compression=lzma2/max
 SolidCompression=yes

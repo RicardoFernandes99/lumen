@@ -1,4 +1,4 @@
-# Builds (and optionally runs) FerroTV with the rustup toolchain (GNU target,
+# Builds (and optionally runs) Lumen with the rustup toolchain (GNU target,
 # no Visual Studio / Windows SDK needed).
 # Usage:
 #   .\build.ps1              # debug build

@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 const OS_API: &str = "https://api.opensubtitles.com/api/v1";
-const UA: &str = "ferrotv v0.1";
+const UA: &str = "lumen v0.1";
 
 #[derive(Clone, Debug, Default)]
 pub struct Query {

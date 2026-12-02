@@ -8,7 +8,7 @@ use std::time::Duration;
 pub fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(40)))
-        .user_agent("ferrotv/0.1")
+        .user_agent("lumen/0.1")
         .build()
         .into()
 }
@@ -364,7 +364,7 @@ impl Client {
     pub fn xmltv(&self) -> Result<XmlTv, String> {
         use quick_xml::events::Event;
         let url = format!("{}/xmltv.php?username={}&password={}", self.acc.server, enc(&self.acc.username), enc(&self.acc.password));
-        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(180))).user_agent("ferrotv/0.1").build().into();
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(180))).user_agent("lumen/0.1").build().into();
         let resp = agent.get(&url).call().map_err(|e| e.to_string())?;
         let reader = std::io::BufReader::new(resp.into_body().into_reader());
         let mut xml = quick_xml::Reader::from_reader(reader);

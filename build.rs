@@ -13,10 +13,10 @@ fn main() {
     println!("cargo:rerun-if-changed=vendor/mpv/libmpv-2.dll");
 
     // Windows resources: app icon + version info (compiled with MSYS2 windres, linked as an object).
-    println!("cargo:rerun-if-changed=assets/ferrotv.rc");
-    println!("cargo:rerun-if-changed=assets/ferrotv.ico");
+    println!("cargo:rerun-if-changed=assets/lumen.rc");
+    println!("cargo:rerun-if-changed=assets/lumen.ico");
     {
-        let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("ferrotv-res.o");
+        let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("lumen-res.o");
         let windres = [r"C:\msys64\ucrt64\bin\windres.exe", "windres"]
             .into_iter()
             .find(|w| std::process::Command::new(w).arg("--version").output().is_ok());
@@ -26,7 +26,7 @@ fn main() {
             let ok = std::process::Command::new(w)
                 .env("PATH", path)
                 .current_dir(manifest.join("assets"))
-                .args(["ferrotv.rc", "-O", "coff", "-o"])
+                .args(["lumen.rc", "-O", "coff", "-o"])
                 .arg(&out)
                 .status()
                 .map(|s| s.success())

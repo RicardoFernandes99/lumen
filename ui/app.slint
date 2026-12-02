@@ -468,8 +468,8 @@ component RoundButton inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "FerroTV";
-    icon: @image-url("../assets/ferrotv-512.png");
+    title: "Lumen";
+    icon: @image-url("../assets/lumen-512.png");
     preferred-width: 1280px;
     preferred-height: 760px;
     min-width: 900px;
@@ -661,9 +661,9 @@ export component AppWindow inherits Window {
                 padding: 28px; spacing: 16px;
                 HorizontalLayout { spacing: 10px;
                     Rectangle { width: 34px; height: 34px; border-radius: 9px; background: Theme.accent;
-                        Text { text: "F"; color: #0b0e14; font-size: 20px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
+                        Text { text: "L"; color: #0b0e14; font-size: 20px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
                     VerticalLayout {
-                        Text { text: "FerroTV"; color: Theme.text; font-size: 20px; font-weight: 700; }
+                        Text { text: "Lumen"; color: Theme.text; font-size: 20px; font-weight: 700; }
                         Text { text: "Sign in with your Xtream Codes account"; color: Theme.dim; font-size: 12px; }
                     }
                 }
@@ -696,8 +696,8 @@ export component AppWindow inherits Window {
                 HorizontalLayout { spacing: 10px; width: 290px;
                     Rectangle { y: 20px; width: 32px; height: 32px; border-radius: 9px;
                         background: @linear-gradient(135deg, Theme.accent 0%, Theme.accent2 100%);
-                        Text { text: "F"; color: Theme.on-accent; font-size: 18px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
-                    Text { text: "FerroTV"; color: Theme.text; font-size: 18px; font-weight: 800; vertical-alignment: center; }
+                        Text { text: "L"; color: Theme.on-accent; font-size: 18px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
+                    Text { text: "Lumen"; color: Theme.text; font-size: 18px; font-weight: 800; vertical-alignment: center; }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Rectangle {
@@ -1300,7 +1300,7 @@ export component AppWindow inherits Window {
                             height: abcol.preferred-height;
                             abcol := VerticalLayout { padding: 22px; spacing: 3px;
                                 Text { text: "About"; color: white; font-size: 18px; font-weight: 800; }
-                                Text { text: "FerroTV " + root.app-version + "  ·  Rust + Slint + libmpv"; color: Theme.dim; font-size: 12px; }
+                                Text { text: "Lumen " + root.app-version + "  ·  Rust + Slint + libmpv"; color: Theme.dim; font-size: 12px; }
                             }
                         }
                     }

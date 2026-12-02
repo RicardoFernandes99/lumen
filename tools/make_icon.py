@@ -1,4 +1,4 @@
-"""Generate assets/ferrotv.ico (and a 512 px PNG) without any third-party library.
+"""Generate assets/lumen.ico (and a 512 px PNG) without any third-party library.
 
 The icon: a dark rounded square with a soft top highlight and a white play triangle.
 Run: python tools/make_icon.py
@@ -80,11 +80,11 @@ def main():
     for s, data in zip(sizes, images):
         entries += struct.pack("<BBBBHHII", s % 256, s % 256, 0, 0, 1, 32, len(data), offset)
         offset += len(data)
-    with open(os.path.join(OUT, "ferrotv.ico"), "wb") as f:
+    with open(os.path.join(OUT, "lumen.ico"), "wb") as f:
         f.write(header + entries + b"".join(images))
-    with open(os.path.join(OUT, "ferrotv-512.png"), "wb") as f:
+    with open(os.path.join(OUT, "lumen-512.png"), "wb") as f:
         f.write(png(512))
-    print("wrote assets/ferrotv.ico and assets/ferrotv-512.png")
+    print("wrote assets/lumen.ico and assets/lumen-512.png")
 
 
 if __name__ == "__main__":

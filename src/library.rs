@@ -1,5 +1,5 @@
 //! Watch history (resume / continue watching) and favourites, saved to
-//! %APPDATA%\ferrotv\library.json.
+//! %APPDATA%\lumen\library.json.
 
 use crate::xtream::{Item, Kind};
 use serde::{Deserialize, Serialize};

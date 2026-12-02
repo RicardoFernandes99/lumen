@@ -2022,6 +2022,16 @@ fn apply_player_prefs() {
     });
 }
 
+/// The app used to be called FerroTV: move its settings, history and caches to the new folders (once).
+fn migrate_old_data() {
+    for base in [dirs::config_dir(), dirs::data_local_dir()].into_iter().flatten() {
+        let (old, new) = (base.join("ferrotv"), base.join("lumen"));
+        if old.is_dir() && !new.exists() {
+            let _ = std::fs::rename(&old, &new);
+        }
+    }
+}
+
 fn dir_size(p: &Path) -> u64 {
     std::fs::read_dir(p)
         .map(|rd| rd.flatten().map(|e| e.metadata().map(|m| if m.is_dir() { dir_size(&e.path()) } else { m.len() }).unwrap_or(0)).sum())
@@ -2031,10 +2041,10 @@ fn dir_size(p: &Path) -> u64 {
 fn cache_dirs() -> Vec<std::path::PathBuf> {
     let mut v = Vec::new();
     if let Some(d) = dirs::data_local_dir() {
-        v.push(d.join("ferrotv"));
+        v.push(d.join("lumen"));
     }
     if let Some(d) = dirs::cache_dir() {
-        v.push(d.join("ferrotv"));
+        v.push(d.join("lumen"));
     }
     v.sort();
     v.dedup();
@@ -2087,6 +2097,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // Use the OpenGL (femtovg) renderer so mpv can draw into the same GL context.
     slint::BackendSelector::new().renderer_name("femtovg".into()).select()?;
 
+    migrate_old_data();
     let ui = AppWindow::new()?;
     UI.with(|u| *u.borrow_mut() = Some(ui.as_weak()));
     let cfg = Config::load();
@@ -2535,7 +2546,7 @@ fn main() -> Result<(), slint::PlatformError> {
     r
 }
 
-/// `ferrotv --sub-test "<title>" [season episode]` — prints subtitle search
+/// `lumen --sub-test "<title>" [season episode]` — prints subtitle search
 /// results using the saved keys (or FERRO_OS_KEY / FERRO_SUBDL_KEY env vars).
 fn sub_test(args: &[String]) {
     let cfg = Config::load();
