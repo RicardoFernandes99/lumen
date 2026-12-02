@@ -152,3 +152,11 @@ Env vars: `FERRO_MPV_LOG=<file>` (verbose mpv log), `FERRO_HWDEC=<mode>` (defaul
   Per-user install to `%LOCALAPPDATA%\Programs\Lumen`, Start menu + optional desktop shortcut, uninstaller.
   Settings/history/caches (`%APPDATA%\lumen`, `%LOCALAPPDATA%\lumen`) are kept on uninstall.
 - Bump the version in Cargo.toml, assets/lumen.rc and installer/lumen.iss together.
+
+## Idea for the phone / TV versions: QR sign-in
+
+- PC → phone: Settings "Sign in on another device" shows a QR (hidden until clicked: it contains the password)
+  with server, username, password, OpenSubtitles + SubDL keys and subtitle languages (e.g. JSON in a `lumen://login?...` URI).
+  The Android app scans it and signs in.
+- Phone → TV: the TV app shows a QR with a one-time pairing URL on the local network (`http://<tv-ip>:<port>/pair?code=...`);
+  the phone scans it and POSTs the account to the TV. Nothing goes through the internet.

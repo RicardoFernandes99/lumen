@@ -6,6 +6,7 @@ mod images;
 mod library;
 mod mpv;
 mod subs;
+mod update;
 mod xtream;
 
 use config::{Account, Config, LANGUAGES};
@@ -94,6 +95,7 @@ struct State {
     sort: String,
     /// screen to go back to when the global search is cleared
     search_return: String,
+    update: Option<update::Release>,
 }
 
 struct Details {
@@ -2178,6 +2180,13 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     apply_player_prefs();
     refresh_settings(&ui);
+    // look for a newer release in the background
+    bg(&ui, update::check, |ui, r| {
+        if let Some(r) = r {
+            ui.set_update_version(r.version.clone().into());
+            with(|s| s.update = Some(r));
+        }
+    });
     refresh_langs(&ui);
 
     // ---- login
@@ -2235,6 +2244,23 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_cat_search_changed(move |t| {
             with(|s| s.cat_filter = t.to_string());
             render_categories(&w.unwrap());
+        });
+        let w = ui.as_weak();
+        ui.on_install_update(move || {
+            let ui = w.unwrap();
+            let Some(r) = with(|s| s.update.clone()) else { return };
+            ui.set_update_busy(true);
+            bg(&ui, move || update::download_and_run(&r), |ui, res| match res {
+                Ok(()) => {
+                    // the installer closes and restarts Lumen; leave now so it can replace the files
+                    save_progress(true);
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    ui.set_update_busy(false);
+                    ui.set_status(format!("Update failed: {e}").into());
+                }
+            });
         });
         let w = ui.as_weak();
         ui.on_global_search(move |t| global_search(&w.unwrap(), &t));

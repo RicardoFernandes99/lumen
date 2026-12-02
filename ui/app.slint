@@ -550,6 +550,10 @@ export component AppWindow inherits Window {
     in property <[ItemData]> search-live;
     in property <string> search-status;
     callback global-search(string);
+    // ---- updates
+    in property <string> update-version;
+    in property <bool> update-busy;
+    callback install-update();
     callback hero-details(int);
 
     // ---- details page
@@ -698,6 +702,13 @@ export component AppWindow inherits Window {
                         background: @linear-gradient(135deg, Theme.accent 0%, Theme.accent2 100%);
                         Text { text: "L"; color: Theme.on-accent; font-size: 18px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
                     Text { text: "Lumen"; color: Theme.text; font-size: 18px; font-weight: 800; vertical-alignment: center; }
+                    if root.update-version != "" : Rectangle {
+                        y: 22px; height: 28px; width: upt.preferred-width + 24px; border-radius: 14px;
+                        background: upa.has-hover ? white : #e9ebef;
+                        upt := Text { text: root.update-busy ? "Updating…" : "Update " + root.update-version; color: #0b0e14; font-size: 11px; font-weight: 800;
+                                      horizontal-alignment: center; vertical-alignment: center; }
+                        upa := TouchArea { enabled: !root.update-busy; clicked => { root.install-update(); } mouse-cursor: pointer; }
+                    }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Rectangle {
