@@ -432,7 +432,15 @@ fn refresh_items(ui: &AppWindow) {
         s.shown = (0..source.len()).filter(|&i| keep(i) && (f.is_empty() || source[i].name.to_lowercase().contains(&f))).collect();
         if s.series.is_none() {
             match s.sort.as_str() {
-                "newest" => s.shown.sort_by(|&a, &b| source[b].added.cmp(&source[a].added)),
+                // by release: premiere date (series) or year from the title (movies);
+                // ties (same year, no exact date) -> most recently added first; undated titles last
+                "newest" => s.shown.sort_by(|&a, &b| {
+                    let key = |it: &Item| {
+                        let date = if it.released.is_empty() { it.year.clone() } else { it.released.clone() };
+                        (date, it.added)
+                    };
+                    key(&source[b]).cmp(&key(&source[a]))
+                }),
                 "rating" => s.shown.sort_by(|&a, &b| source[b].rating.partial_cmp(&source[a].rating).unwrap_or(std::cmp::Ordering::Equal)),
                 "az" => s.shown.sort_by_cached_key(|&i| source[i].name.to_lowercase()),
                 _ => {}

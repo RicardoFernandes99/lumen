@@ -81,6 +81,8 @@ pub struct Item {
     pub backdrop: String,
     /// live: XMLTV channel id for the TV guide
     pub epg_id: String,
+    /// release / premiere date "YYYY-MM-DD" when the list has one (series do, movies don't)
+    pub released: String,
     /// provider tag stripped from the front of the name, e.g. "4K-NF", "D+", "EN-CAM" (see `badges`)
     pub tag: String,
 }
@@ -178,6 +180,13 @@ fn first_str(v: Option<&Value>) -> String {
         Some(Value::Array(a)) => a.iter().find_map(|x| x.as_str().map(str::to_string)).unwrap_or_default(),
         _ => String::new(),
     }
+}
+
+/// "2015-11-02", "1977-11-04 (USA)" -> "2015-11-02"; anything else -> "".
+fn date_of(date: &str) -> String {
+    let d = date.trim();
+    let ok = d.len() >= 10 && d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-' && d[..4].chars().all(|c| c.is_ascii_digit());
+    if ok { d[..10].to_string() } else { String::new() }
 }
 
 fn year_of(name: &str, date: &str) -> String {
@@ -306,6 +315,7 @@ impl Client {
                 epg_id: s(it, "epg_channel_id"),
                 id,
                 tag: if kind == Kind::Live { String::new() } else { name_tag(&raw) },
+                released: date_of(&date),
                 name: if kind == Kind::Live { raw } else { display_name(&raw) },
                 ext: if ext.is_empty() { "mp4".into() } else { ext },
                 kind,
@@ -677,6 +687,10 @@ mod tests {
         assert_eq!(badges("EN", "Black Widow (2021) (4K)"), Badges { service: "", uhd: true, cam: false });
         assert_eq!(badges("EN-TOP", "250. Laapataa Ladies"), Badges::default());
         assert_eq!(badges("D+", "x").service, "Disney+");
+        assert_eq!(super::date_of("2015-11-02"), "2015-11-02");
+        assert_eq!(super::date_of("1977-11-04 (USA)"), "1977-11-04");
+        assert_eq!(super::date_of("2015"), "");
+        assert_eq!(super::date_of(""), "");
         assert_eq!(super::norm_channel("MEO: RTP 1 ᴿᴬᵂ"), "rtp1");
         assert_eq!(super::norm_channel("RTP 1 HD"), "rtp1");
         assert_eq!(super::norm_channel("VO: SIC NOTÍCIAS ᴴᴰ"), "sicnotcias");
