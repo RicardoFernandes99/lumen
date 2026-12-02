@@ -69,6 +69,11 @@ struct State {
     details: Option<Details>,
     /// next play_with_ctx starts from the beginning
     skip_resume: bool,
+    /// decide about online subtitles once the stream's own tracks are known
+    sub_auto_pending: bool,
+    track_count: i64,
+    last_track_refresh: Option<Instant>,
+    subs_lifted: bool,
 }
 
 struct Details {
@@ -447,14 +452,19 @@ fn play_with_ctx(ui: &AppWindow, item: Item, ctx: Option<SeriesCtx>) {
     let series_name = ctx.as_ref().map(|c| c.name.clone());
     let (title, sub) = match (&series_name, item.kind) {
         (Some(n), Kind::Episode) => (
-            n.clone(),
+            xtream::display_name(n),
             if item.name.is_empty() || item.name.contains(&item.detail) { item.detail.clone() } else { format!("{}  ·  {}", item.detail, item.name) },
         ),
         _ => (item.name.clone(), String::new()),
     };
     let has_next = ctx.as_ref().map(|c| next_episode_of(c, &item).is_some()).unwrap_or(false);
+    let over = match (&series_name, item.kind) {
+        (Some(_), Kind::Episode) => format!("SEASON {}  ·  EPISODE {}", item.season, item.episode),
+        _ => item.year.clone(),
+    };
     start_playback(ui, &url, &title, item, series_name);
     ui.set_now_sub(sub.into());
+    ui.set_now_over(over.into());
     ui.set_has_next(has_next);
     ui.set_ended(false);
 }
@@ -528,7 +538,14 @@ fn start_playback(ui: &AppWindow, url: &str, title: &str, item: Item, series_nam
     let tmdb = (!item.tmdb.is_empty()).then(|| item.tmdb.clone());
     ui.set_sub_match(tmdb.as_ref().map(|t| format!("✓ Exact match by TMDB id {t}")).unwrap_or_default().into());
 
+    ui.set_online_hint("".into());
+    ui.set_sub_delay_text("0.0 s".into());
+    ui.set_tracks_open(false);
+    ui.set_audio_tracks(model(vec![]));
+    ui.set_sub_tracks(model(vec![]));
     let langs = with(|s| {
+        s.sub_auto_pending = item.kind != Kind::Live;
+        s.track_count = -1;
         s.playing = Some(item.clone());
         s.play_started = Some(Instant::now());
         s.play_ok = false;
@@ -566,13 +583,8 @@ fn start_playback(ui: &AppWindow, url: &str, title: &str, item: Item, series_nam
                     ui.set_sub_match(format!("✓ Exact match by TMDB id {t}").into());
                     with(|s| s.sub_query.tmdb = Some(t));
                 }
-                sub_search(ui, false);
             });
-            return;
         }
-    }
-    if item.kind != Kind::Live {
-        sub_search(ui, false);
     }
 }
 
@@ -1231,6 +1243,7 @@ fn tick(ui: &AppWindow) {
         return;
     }
     progress_tick();
+    tracks_tick(ui);
     MPV.with(|m| {
         let m = m.borrow();
         let Some(m) = m.as_ref() else { return };
@@ -1262,12 +1275,147 @@ fn tick(ui: &AppWindow) {
                 ui.set_player_msg("This stream could not be played".into());
             }
         }
+        // keep subtitles above the floating control bar while it is visible
+        let lift = ui.get_controls_visible();
+        if with(|s| std::mem::replace(&mut s.subs_lifted, lift) != lift) {
+            m.set_property("sub-margin-y", if lift { "150" } else { "34" });
+        }
         // auto-hide controls
         let idle_for = with(|s| s.last_activity.map(|t| t.elapsed()).unwrap_or_default());
         if ui.get_controls_visible() && !paused && !ui.get_subs_open() && idle_for > Duration::from_secs(4) {
             ui.set_controls_visible(false);
         }
     });
+}
+
+// ------------------------------------------------------------------ audio / subtitle tracks
+
+struct Track {
+    id: i32,
+    kind: String,
+    lang: String,
+    title: String,
+    codec: String,
+    selected: bool,
+    external: bool,
+}
+
+fn read_tracks(m: &mpv::Mpv) -> Vec<Track> {
+    let n: i64 = m.get_string("track-list/count").and_then(|x| x.parse().ok()).unwrap_or(0);
+    (0..n)
+        .filter_map(|i| {
+            let g = |k: &str| m.get_string(&format!("track-list/{i}/{k}")).unwrap_or_default();
+            Some(Track {
+                id: g("id").parse().ok()?,
+                kind: g("type"),
+                lang: g("lang"),
+                title: g("title"),
+                codec: g("codec"),
+                selected: g("selected") == "yes",
+                external: g("external") == "yes",
+            })
+        })
+        .collect()
+}
+
+fn lang_name(code: &str) -> String {
+    let c = code.to_lowercase();
+    let base = c.split(['-', '_']).next().unwrap_or("");
+    let name = match base {
+        "pt" | "por" => if c.contains("br") || c == "pob" { "Portuguese (Brazil)" } else { "Portuguese" },
+        "pob" => "Portuguese (Brazil)",
+        "en" | "eng" => "English", "es" | "spa" => "Spanish", "fr" | "fre" | "fra" => "French",
+        "de" | "ger" | "deu" => "German", "it" | "ita" => "Italian", "nl" | "dut" | "nld" => "Dutch",
+        "ar" | "ara" => "Arabic", "tr" | "tur" => "Turkish", "ru" | "rus" => "Russian", "pl" | "pol" => "Polish",
+        "ro" | "rum" | "ron" => "Romanian", "cs" | "cze" | "ces" => "Czech", "el" | "gre" | "ell" => "Greek",
+        "zh" | "chi" | "zho" => "Chinese", "ja" | "jpn" => "Japanese", "ko" | "kor" => "Korean",
+        "hi" | "hin" => "Hindi", "sv" | "swe" => "Swedish", "da" | "dan" => "Danish", "no" | "nor" | "nob" => "Norwegian",
+        "fi" | "fin" => "Finnish", "hu" | "hun" => "Hungarian", "he" | "heb" => "Hebrew", "th" | "tha" => "Thai",
+        "uk" | "ukr" => "Ukrainian", "bg" | "bul" => "Bulgarian", "hr" | "hrv" => "Croatian", "sr" | "srp" => "Serbian",
+        "" | "und" => "Unknown",
+        _ => return code.to_string(),
+    };
+    name.to_string()
+}
+
+fn track_rows(tracks: &[Track], kind: &str) -> Vec<TrackData> {
+    tracks
+        .iter()
+        .filter(|t| t.kind == kind)
+        .map(|t| {
+            let mut label = lang_name(&t.lang);
+            if !t.title.is_empty() && !t.title.eq_ignore_ascii_case(&label) {
+                label = format!("{label} · {}", t.title);
+            }
+            if !t.lang.is_empty() {
+                label = format!("{label} ({})", t.lang);
+            }
+            TrackData {
+                id: t.id,
+                label: label.into(),
+                sub: if t.external { "Added subtitle".to_string() } else { t.codec.to_uppercase() }.into(),
+                selected: t.selected,
+            }
+        })
+        .collect()
+}
+
+/// Keep the audio / subtitle track lists fresh, and decide about online subtitles once.
+fn tracks_tick(ui: &AppWindow) {
+    let due = with(|s| s.last_track_refresh.map(|t| t.elapsed() > Duration::from_millis(1500)).unwrap_or(true));
+    if !due {
+        return;
+    }
+    with(|s| s.last_track_refresh = Some(Instant::now()));
+    refresh_tracks(ui);
+}
+
+fn refresh_tracks(ui: &AppWindow) {
+    let Some((tracks, vol, mute)) = MPV.with(|m| {
+        let m = m.borrow();
+        let m = m.as_ref()?;
+        Some((read_tracks(m), m.get_f64("volume").unwrap_or(100.0), m.get_flag("mute").unwrap_or(false)))
+    }) else { return };
+    ui.set_volume(vol as f32);
+    ui.set_muted(mute);
+    let count = tracks.len() as i64;
+    let changed = with(|s| std::mem::replace(&mut s.track_count, count) != count);
+    if changed || ui.get_tracks_open() {
+        ui.set_audio_tracks(model(track_rows(&tracks, "audio")));
+        let mut subs = vec![TrackData { id: 0, label: "Off".into(), sub: "".into(), selected: !tracks.iter().any(|t| t.kind == "sub" && t.selected) }];
+        subs.extend(track_rows(&tracks, "sub"));
+        ui.set_sub_tracks(model(subs));
+    }
+    // first time the stream is really playing: built-in subtitle in a wanted language?
+    let (pending, ok, langs) = with(|s| (s.sub_auto_pending, s.play_ok, s.cfg.sub_langs.clone()));
+    if pending && ok && count > 0 {
+        with(|s| s.sub_auto_pending = false);
+        let wanted: Vec<String> = mpv_slang(&langs).split(',').map(|x| x.to_lowercase()).collect();
+        let has_builtin = tracks.iter().any(|t| t.kind == "sub" && !t.external && wanted.contains(&t.lang.to_lowercase()));
+        if let Some(t) = tracks.iter().find(|t| t.kind == "sub" && t.selected) {
+            ui.set_active_sub(format!("Subtitles: {}", lang_name(&t.lang)).into());
+        }
+        if !has_builtin {
+            sub_search(ui, false); // results wait in the online panel; a hint shows up
+        }
+    }
+}
+
+fn select_track(ui: &AppWindow, kind: &str, id: i32) {
+    MPV.with(|m| {
+        if let Some(m) = m.borrow().as_ref() {
+            let v = if id == 0 { "no".to_string() } else { id.to_string() };
+            m.set_property(if kind == "audio" { "aid" } else { "sid" }, &v);
+        }
+    });
+    if kind == "sub" {
+        let label = if id == 0 { String::new() } else {
+            ui.get_sub_tracks().iter().find(|t| t.id == id).map(|t| format!("Subtitles: {}", t.label)).unwrap_or_default()
+        };
+        ui.set_active_sub(label.into());
+    }
+    with(|s| s.last_track_refresh = None);
+    refresh_tracks(ui);
 }
 
 // ------------------------------------------------------------------ subtitles
@@ -1342,6 +1490,9 @@ fn sub_search(ui: &AppWindow, manual: bool) {
             status.push_str(&format!("\n{}", errors.join("\n")));
         }
         ui.set_sub_status(status.into());
+        if !manual && count > 0 {
+            ui.set_online_hint(format!("No built-in subtitles in your languages · {count} found online").into());
+        }
         ui.set_sub_results(model(rows));
         with(|s| s.sub_results = results);
     });
@@ -1725,6 +1876,24 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_sub_status("Subtitles off".into());
         });
         let w = ui.as_weak();
+        ui.on_select_audio(move |id| select_track(&w.unwrap(), "audio", id));
+        let w = ui.as_weak();
+        ui.on_select_sub(move |id| select_track(&w.unwrap(), "sub", id));
+        let w = ui.as_weak();
+        ui.on_set_volume(move |v| {
+            MPV.with(|m| if let Some(m) = m.borrow().as_ref() { m.set_property("volume", &format!("{v:.0}")); m.set_property("mute", "no"); });
+            let ui = w.unwrap();
+            ui.set_volume(v);
+            ui.set_muted(false);
+        });
+        let w = ui.as_weak();
+        ui.on_toggle_mute(move || {
+            let ui = w.unwrap();
+            let mute = !ui.get_muted();
+            MPV.with(|m| if let Some(m) = m.borrow().as_ref() { m.set_property("mute", if mute { "yes" } else { "no" }); });
+            ui.set_muted(mute);
+        });
+        let w = ui.as_weak();
         ui.on_sub_delay(move |d| {
             let delay = MPV.with(|m| {
                 m.borrow().as_ref().and_then(|m| {
@@ -1734,6 +1903,7 @@ fn main() -> Result<(), slint::PlatformError> {
             });
             if let (Some(ui), Some(dl)) = (w.upgrade(), delay) {
                 ui.set_sub_status(format!("Subtitle delay: {dl:+.1}s").into());
+                ui.set_sub_delay_text(format!("{dl:+.1} s").into());
             }
         });
     }

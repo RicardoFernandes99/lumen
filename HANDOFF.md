@@ -126,3 +126,18 @@ Env vars: `FERRO_MPV_LOG=<file>` (verbose mpv log), `FERRO_HWDEC=<mode>` (defaul
   a stream with a default Arabic track was showing it.
 - Episode names cleaned (`xtream::episode_title`), "OSN+ -" style tags stripped.
 - UI test helper used during development: PowerShell SendInput clicks + window screenshots (not in repo).
+
+## Redesign (2026-12-02, later)
+
+- Neutral palette (white/grey on dark) at the user's request: no orange, no coloured tiles.
+- Top navigation (Home / Live TV / Movies / Series / My list), ambient backdrop on Home.
+- Home (`src/home.rs`): full catalogue fetched once per session (movies + series + live in parallel),
+  featured banner (recent + well rated, `get_vod_info` for backdrop/plot), Top 10 rows, recently added,
+  biggest categories as tiles. `images::BIG` prefix = 1280x720 backdrops.
+- Detail pages for movies and series (`get_series_info` → `SeriesData`): Play / Resume / Continue / Up next,
+  Start over, My list, seasons + episode rows.
+- Player: floating control bar (volume, -10/+30, next episode, tracks, fullscreen), tracks panel with the
+  stream's audio + subtitle tracks (mpv track-list), subtitle delay. Built-in subtitle in the user's
+  languages is selected automatically; online search only runs automatically when there is none
+  (then a "found online" hint appears). Subtitles are lifted (sub-margin-y) while the bar is visible.
+- Note: the provider account allows one stream at a time — don't play in Xtream TV and FerroTV at once.

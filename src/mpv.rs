@@ -51,6 +51,8 @@ extern "C" {
     fn mpv_set_option_string(ctx: *mut MpvHandle, name: *const c_char, data: *const c_char) -> c_int;
     fn mpv_set_property_string(ctx: *mut MpvHandle, name: *const c_char, data: *const c_char) -> c_int;
     fn mpv_get_property(ctx: *mut MpvHandle, name: *const c_char, format: c_int, data: *mut c_void) -> c_int;
+    fn mpv_get_property_string(ctx: *mut MpvHandle, name: *const c_char) -> *mut c_char;
+    fn mpv_free(data: *mut c_void);
     fn mpv_command(ctx: *mut MpvHandle, args: *mut *const c_char) -> c_int;
     fn mpv_error_string(error: c_int) -> *const c_char;
 
@@ -214,6 +216,20 @@ impl Mpv {
         let mut v: c_int = 0;
         let r = unsafe { mpv_get_property(self.handle, n.as_ptr(), MPV_FORMAT_FLAG, &mut v as *mut _ as *mut c_void) };
         (r >= 0).then_some(v != 0)
+    }
+
+    /// String property (memory allocated by mpv is handed back with mpv_free).
+    pub fn get_string(&self, name: &str) -> Option<String> {
+        let n = CString::new(name).ok()?;
+        unsafe {
+            let p = mpv_get_property_string(self.handle, n.as_ptr());
+            if p.is_null() {
+                return None;
+            }
+            let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+            mpv_free(p as *mut c_void);
+            Some(s)
+        }
     }
 
     pub fn command(&self, args: &[&str]) -> Result<(), String> {
