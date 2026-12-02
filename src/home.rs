@@ -40,7 +40,7 @@ pub fn now() -> i64 {
 }
 
 /// Bump when Item gains fields the old cache doesn't have (v2: provider tags).
-pub const CACHE_VERSION: &str = "v3"; // v3: release dates
+pub const CACHE_VERSION: &str = "v4"; // v3: release dates, v4: years only from "(YYYY)" in names
 
 pub fn load_cache(key: &str) -> Option<CacheFile> {
     let bytes = std::fs::read(cache_dir().join("catalog.json")).ok()?;

@@ -191,8 +191,14 @@ fn date_of(date: &str) -> String {
 
 fn year_of(name: &str, date: &str) -> String {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let re = RE.get_or_init(|| regex::Regex::new(r"\b(19[3-9]\d|20[0-4]\d)\b").unwrap());
-    re.find(date).or_else(|| re.find(name)).map(|m| m.as_str().to_string()).unwrap_or_default()
+    static IN_NAME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"\b(19\d\d|20\d\d)\b").unwrap());
+    // in a name only "(2017)" counts: "Blade Runner 2049", "Juarez 2045" are titles, not years
+    let in_name = IN_NAME.get_or_init(|| regex::Regex::new(r"\((19\d\d|20\d\d)\)").unwrap());
+    re.find(date)
+        .map(|m| m.as_str().to_string())
+        .or_else(|| in_name.captures_iter(name).last().map(|c| c[1].to_string()))
+        .unwrap_or_default()
 }
 
 fn rating_of(v: &Value) -> f32 {
@@ -691,6 +697,11 @@ mod tests {
         assert_eq!(super::date_of("1977-11-04 (USA)"), "1977-11-04");
         assert_eq!(super::date_of("2015"), "");
         assert_eq!(super::date_of(""), "");
+        assert_eq!(super::year_of("Blade Runner 2049 (2017)", ""), "2017");
+        assert_eq!(super::year_of("Blade Runner 2049", ""), "");
+        assert_eq!(super::year_of("2036 Origin Unknown", ""), "");
+        assert_eq!(super::year_of("A Ghost at Gilmore House  (2027)", ""), "2027");
+        assert_eq!(super::year_of("Show (2014) (US)", "2015-11-02"), "2015");
         assert_eq!(super::norm_channel("MEO: RTP 1 ᴿᴬᵂ"), "rtp1");
         assert_eq!(super::norm_channel("RTP 1 HD"), "rtp1");
         assert_eq!(super::norm_channel("VO: SIC NOTÍCIAS ᴴᴰ"), "sicnotcias");
