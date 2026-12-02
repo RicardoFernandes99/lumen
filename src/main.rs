@@ -2007,6 +2007,55 @@ fn sub_load_local(ui: &AppWindow) {
 
 // ------------------------------------------------------------------ settings
 
+/// Apply playback preferences from the config to mpv (start-up and whenever they change).
+fn apply_player_prefs() {
+    let (hw, scale, audio) = with(|s| (s.cfg.hwdec, s.cfg.sub_scale, s.cfg.audio_lang.clone()));
+    MPV.with(|m| {
+        if let Some(m) = m.borrow().as_ref() {
+            if std::env::var("FERRO_HWDEC").is_err() {
+                m.set_property("hwdec", if hw { "auto-copy" } else { "no" });
+                m.set_property("vf", if hw { "format=yuv420p" } else { "" });
+            }
+            m.set_property("sub-scale", &format!("{:.2}", scale.clamp(0.5, 2.5)));
+            m.set_property("alang", &if audio.is_empty() { String::new() } else { mpv_slang(&[audio]) });
+        }
+    });
+}
+
+fn dir_size(p: &Path) -> u64 {
+    std::fs::read_dir(p)
+        .map(|rd| rd.flatten().map(|e| e.metadata().map(|m| if m.is_dir() { dir_size(&e.path()) } else { m.len() }).unwrap_or(0)).sum())
+        .unwrap_or(0)
+}
+
+fn cache_dirs() -> Vec<std::path::PathBuf> {
+    let mut v = Vec::new();
+    if let Some(d) = dirs::data_local_dir() {
+        v.push(d.join("ferrotv"));
+    }
+    if let Some(d) = dirs::cache_dir() {
+        v.push(d.join("ferrotv"));
+    }
+    v.sort();
+    v.dedup();
+    v
+}
+
+fn refresh_settings(ui: &AppWindow) {
+    let (acc, hw, scale, audio) = with(|s| (s.cfg.account.clone(), s.cfg.hwdec, s.cfg.sub_scale, s.cfg.audio_lang.clone()));
+    if let Some(a) = acc {
+        let host = a.server.trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/').to_string();
+        ui.set_acc_server(host.into());
+        ui.set_acc_user(a.username.into());
+    }
+    ui.set_pref_hwdec(hw);
+    ui.set_pref_sub_scale(scale);
+    ui.set_pref_audio(audio.into());
+    let bytes: u64 = cache_dirs().iter().map(|d| dir_size(d)).sum();
+    ui.set_cache_size(format!("{:.0} MB", bytes as f64 / 1_048_576.0).into());
+    ui.set_app_version(env!("CARGO_PKG_VERSION").into());
+}
+
 fn refresh_langs(ui: &AppWindow) {
     let rows = with(|s| {
         LANGUAGES
@@ -2116,6 +2165,8 @@ fn main() -> Result<(), slint::PlatformError> {
         s.cfg = cfg.clone();
         s.lib = Library::load();
     });
+    apply_player_prefs();
+    refresh_settings(&ui);
     refresh_langs(&ui);
 
     // ---- login
@@ -2274,6 +2325,43 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             });
             refresh_langs(&w.unwrap());
+        });
+        let w = ui.as_weak();
+        ui.on_toggle_hwdec(move || {
+            with(|s| { s.cfg.hwdec = !s.cfg.hwdec; s.cfg.save(); });
+            apply_player_prefs();
+            refresh_settings(&w.unwrap());
+        });
+        let w = ui.as_weak();
+        ui.on_set_sub_scale(move |v| {
+            with(|s| { s.cfg.sub_scale = (v * 20.0).round() / 20.0; s.cfg.save(); });
+            apply_player_prefs();
+            refresh_settings(&w.unwrap());
+        });
+        let w = ui.as_weak();
+        ui.on_set_audio_lang(move |code| {
+            with(|s| { s.cfg.audio_lang = code.to_string(); s.cfg.save(); });
+            apply_player_prefs();
+            refresh_settings(&w.unwrap());
+        });
+        let w = ui.as_weak();
+        ui.on_clear_cache(move || {
+            // keep subtitles and settings; drop posters, catalogue and guide caches
+            for d in cache_dirs() {
+                let _ = std::fs::remove_dir_all(d.join("img"));
+                let _ = std::fs::remove_file(d.join("catalog.json"));
+                let _ = std::fs::remove_file(d.join("guide.json"));
+            }
+            let ui = w.unwrap();
+            refresh_settings(&ui);
+            ui.set_status("Cache cleared ✓".into());
+        });
+        let w = ui.as_weak();
+        ui.on_open_settings(move || {
+            let ui = w.unwrap();
+            refresh_settings(&ui);
+            ui.set_status("".into());
+            ui.set_screen("settings".into());
         });
         let w = ui.as_weak();
         ui.on_save_settings(move || {

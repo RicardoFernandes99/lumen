@@ -16,6 +16,12 @@ pub struct Config {
     pub subdl_key: String,
     /// Our own language codes (see `LANGUAGES`), in priority order.
     pub sub_langs: Vec<String>,
+    /// GPU decoding (copy-back + yuv420p conversion, see mpv.rs)
+    pub hwdec: bool,
+    /// subtitle size, 1.0 = normal
+    pub sub_scale: f32,
+    /// preferred audio language code ("" = the stream's default)
+    pub audio_lang: String,
 }
 
 impl Default for Config {
@@ -25,6 +31,9 @@ impl Default for Config {
             opensubtitles_key: String::new(),
             subdl_key: String::new(),
             sub_langs: vec!["pt-PT".into(), "pt-BR".into(), "en".into()],
+            hwdec: false,
+            sub_scale: 1.0,
+            audio_lang: String::new(),
         }
     }
 }

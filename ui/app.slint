@@ -580,6 +580,18 @@ export component AppWindow inherits Window {
     in property <[LangData]> langs;
     callback toggle-lang(int);
     callback save-settings();
+    in property <string> acc-server;
+    in property <string> acc-user;
+    in property <bool> pref-hwdec;
+    in property <float> pref-sub-scale: 1;
+    in property <string> pref-audio;
+    in property <string> cache-size;
+    in property <string> app-version;
+    callback toggle-hwdec();
+    callback set-sub-scale(float);
+    callback set-audio-lang(string);
+    callback clear-cache();
+    callback open-settings();
 
     // ---- player
     in property <string> now-playing;
@@ -720,7 +732,7 @@ export component AppWindow inherits Window {
                             stroke: root.screen == "settings" ? #0b0e14 : #d0d5de;
                             commands: "M 12 8.5 A 3.5 3.5 0 1 0 12 15.5 A 3.5 3.5 0 1 0 12 8.5 M 12 2 L 12 5 M 12 19 L 12 22 M 2 12 L 5 12 M 19 12 L 22 12 M 4.9 4.9 L 7 7 M 17 17 L 19.1 19.1 M 4.9 19.1 L 7 17 M 17 7 L 19.1 4.9 M 12 5 A 7 7 0 1 0 12 19 A 7 7 0 1 0 12 5";
                         }
-                        sta2 := TouchArea { clicked => { if root.screen == "settings" { root.go-home(); } else { root.screen = "settings"; } } mouse-cursor: pointer; }
+                        sta2 := TouchArea { clicked => { if root.screen == "settings" { root.go-home(); } else { root.open-settings(); } } mouse-cursor: pointer; }
                     }
                 }
             }
@@ -1172,53 +1184,127 @@ export component AppWindow inherits Window {
                 }
             }
 
-        // ---------------- settings body
+        // ---------------- settings
             if root.screen == "settings" : ScrollView {
-            horizontal-stretch: 1;
-            VerticalLayout {
-                padding: 28px; spacing: 22px; alignment: start;
-                Text { text: "Subtitle settings"; color: Theme.text; font-size: 22px; font-weight: 700; }
-
-                Rectangle {
-                    background: Theme.panel; border-radius: 14px; border-width: 1px; border-color: Theme.line;
-                    height: keys.preferred-height;
-                    keys := VerticalLayout { padding: 20px; spacing: 14px;
-                        Text { text: "API keys"; color: Theme.text; font-size: 16px; font-weight: 700; }
-                        Text { text: "Free keys: opensubtitles.com → Profile → API consumers,  subdl.com → Panel → API."; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
-                        Field { label: "OPENSUBTITLES API KEY"; value <=> root.os-key; }
-                        Field { label: "SUBDL API KEY"; value <=> root.subdl-key; }
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding-left: 40px; padding-right: 40px; padding-top: 10px; padding-bottom: 40px; spacing: 18px; alignment: start;
+                    HorizontalLayout { spacing: 12px;
+                        Text { text: "Settings"; color: white; font-size: 28px; font-weight: 800; horizontal-stretch: 1; }
+                        if root.status != "" : Text { text: root.status; color: #9fd8b0; font-size: 13px; vertical-alignment: center; }
                     }
-                }
 
-                Rectangle {
-                    background: Theme.panel; border-radius: 14px; border-width: 1px; border-color: Theme.line;
-                    height: langcol.preferred-height;
-                    langcol := VerticalLayout { padding: 20px; spacing: 12px;
-                        Text { text: "Subtitle languages"; color: Theme.text; font-size: 16px; font-weight: 700; }
-                        Text { text: "Click to turn on/off. The number is the priority (results are sorted in this order). Portugal and Brasil are separate, so you can pick one or both."; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
-                        lang-flow := Rectangle {
-                            // simple wrapping grid: 4 per row
-                            height: Math.ceil(root.langs.length / 4) * 42px;
-                            for l[i] in root.langs : Pill {
-                                x: mod(i, 4) * (lang-flow.width / 4);
-                                y: floor(i / 4) * 42px;
-                                width: lang-flow.width / 4 - 8px;
-                                label: l.name + "  (" + l.code + ")";
-                                active: l.order > 0;
-                                badge: l.order > 0 ? l.order : "";
-                                clicked => { root.toggle-lang(i); }
+                    // account
+                    Rectangle {
+                        border-radius: 18px; background: #ffffff08; border-width: 1px; border-color: #ffffff12;
+                        height: acc.preferred-height;
+                        acc := HorizontalLayout { padding: 22px; spacing: 16px;
+                            Rectangle { width: 48px; height: 48px; border-radius: 24px; background: #ffffff14;
+                                Text { text: root.acc-user != "" ? "@" : "?"; color: white; font-size: 18px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
+                            VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 3px;
+                                Text { text: "Account"; color: Theme.dim; font-size: 11px; font-weight: 700; letter-spacing: 1.2px; }
+                                Text { text: root.acc-user; color: white; font-size: 16px; font-weight: 700; }
+                                Text { text: "Signed in to " + root.acc-server; color: Theme.dim; font-size: 12px; }
+                            }
+                            PillButton { y: 4px; label: "Sign out"; clicked => { root.logout(); } }
+                        }
+                    }
+
+                    // subtitles
+                    Rectangle {
+                        border-radius: 18px; background: #ffffff08; border-width: 1px; border-color: #ffffff12;
+                        height: subcol.preferred-height;
+                        subcol := VerticalLayout { padding: 22px; spacing: 14px;
+                            Text { text: "Subtitles"; color: white; font-size: 18px; font-weight: 800; }
+                            Text { text: "Built-in subtitles in these languages turn on by themselves; online search uses the same order. Click to turn a language on or off."; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                            lang-flow := Rectangle {
+                                height: Math.ceil(root.langs.length / 4) * 44px;
+                                for l[i] in root.langs : Rectangle {
+                                    x: mod(i, 4) * (lang-flow.width / 4);
+                                    y: floor(i / 4) * 44px;
+                                    width: lang-flow.width / 4 - 8px; height: 36px; border-radius: 18px;
+                                    background: l.order > 0 ? #f3f4f6 : (lta.has-hover ? #ffffff1c : #ffffff0d);
+                                    border-width: 1px; border-color: #ffffff18;
+                                    HorizontalLayout { padding-left: 8px; padding-right: 12px; spacing: 8px; alignment: center;
+                                        if l.order > 0 : Rectangle { y: 8px; width: 20px; height: 20px; border-radius: 10px; background: #0b0e14;
+                                            Text { text: l.order; color: white; font-size: 11px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
+                                        Text { text: l.name; color: l.order > 0 ? #0b0e14 : #d0d5de; font-size: 12px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                                    }
+                                    lta := TouchArea { clicked => { root.toggle-lang(i); root.save-settings(); } mouse-cursor: pointer; }
+                                }
+                            }
+                            HorizontalLayout { spacing: 14px; height: 30px;
+                                Text { text: "Subtitle size"; color: #d0d5de; font-size: 13px; vertical-alignment: center; width: 120px; }
+                                SeekBar { y: 5px; width: 260px; value: root.pref-sub-scale * 100 - 50; maximum: 150; seek(v) => { root.set-sub-scale((v + 50) / 100); } }
+                                Text { text: round(root.pref-sub-scale * 100) + "%"; color: white; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                            }
+                            Text { text: "Online subtitle sites (free keys: opensubtitles.com → Profile → API consumers, subdl.com → Panel → API)"; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                            HorizontalLayout { spacing: 12px;
+                                Field { horizontal-stretch: 1; label: "OPENSUBTITLES API KEY"; value <=> root.os-key; input-type: InputType.password; }
+                                Field { horizontal-stretch: 1; label: "SUBDL API KEY"; value <=> root.subdl-key; input-type: InputType.password; }
+                            }
+                            HorizontalLayout { alignment: start; PillButton { height: 40px; label: "Save keys"; primary: true; clicked => { root.save-settings(); } } }
+                        }
+                    }
+
+                    // playback
+                    Rectangle {
+                        border-radius: 18px; background: #ffffff08; border-width: 1px; border-color: #ffffff12;
+                        height: playcol.preferred-height;
+                        playcol := VerticalLayout { padding: 22px; spacing: 16px;
+                            Text { text: "Playback"; color: white; font-size: 18px; font-weight: 800; }
+                            HorizontalLayout { spacing: 14px;
+                                VerticalLayout { horizontal-stretch: 1; spacing: 3px;
+                                    Text { text: "Hardware decoding"; color: white; font-size: 14px; font-weight: 700; }
+                                    Text { text: "Decodes video on the graphics card. Helps with 4K / HEVC streams; on normal 1080p it can use more CPU than software decoding."; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                                }
+                                Rectangle {
+                                    y: 6px; width: 50px; height: 28px; border-radius: 14px;
+                                    background: root.pref-hwdec ? #f3f4f6 : #ffffff1c;
+                                    Rectangle { x: root.pref-hwdec ? 25px : 3px; y: 3px; width: 22px; height: 22px; border-radius: 11px;
+                                        background: root.pref-hwdec ? #0b0e14 : white; animate x { duration: 120ms; } }
+                                    TouchArea { clicked => { root.toggle-hwdec(); } mouse-cursor: pointer; }
+                                }
+                            }
+                            VerticalLayout { spacing: 8px;
+                                Text { text: "Preferred audio language"; color: white; font-size: 14px; font-weight: 700; }
+                                HorizontalLayout { spacing: 8px; alignment: start; height: 34px;
+                                    for a in [{ c: "", t: "Stream default" }, { c: "pt-PT", t: "Português" }, { c: "en", t: "English" }, { c: "es", t: "Español" }, { c: "fr", t: "Français" }, { c: "de", t: "Deutsch" }] : Rectangle {
+                                        width: at.preferred-width + 30px; border-radius: 17px;
+                                        background: root.pref-audio == a.c ? #f3f4f6 : (aa.has-hover ? #ffffff1c : #ffffff0d);
+                                        border-width: 1px; border-color: #ffffff18;
+                                        at := Text { text: a.t; color: root.pref-audio == a.c ? #0b0e14 : #d0d5de; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                        aa := TouchArea { clicked => { root.set-audio-lang(a.c); } mouse-cursor: pointer; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // storage + about
+                    HorizontalLayout { spacing: 18px;
+                        Rectangle {
+                            horizontal-stretch: 1; border-radius: 18px; background: #ffffff08; border-width: 1px; border-color: #ffffff12;
+                            height: stcol.preferred-height;
+                            stcol := HorizontalLayout { padding: 22px; spacing: 14px;
+                                VerticalLayout { horizontal-stretch: 1; spacing: 3px;
+                                    Text { text: "Storage"; color: white; font-size: 18px; font-weight: 800; }
+                                    Text { text: "Posters, catalogue and TV guide cache: " + root.cache-size; color: Theme.dim; font-size: 12px; }
+                                }
+                                PillButton { y: 2px; label: "Clear cache"; clicked => { root.clear-cache(); } }
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1; border-radius: 18px; background: #ffffff08; border-width: 1px; border-color: #ffffff12;
+                            height: abcol.preferred-height;
+                            abcol := VerticalLayout { padding: 22px; spacing: 3px;
+                                Text { text: "About"; color: white; font-size: 18px; font-weight: 800; }
+                                Text { text: "FerroTV " + root.app-version + "  ·  Rust + Slint + libmpv"; color: Theme.dim; font-size: 12px; }
                             }
                         }
                     }
                 }
-
-                HorizontalLayout { spacing: 12px; alignment: start;
-                    IconButton { label: "Save"; primary: true; width: 120px; clicked => { root.save-settings(); } }
-                    IconButton { label: "Sign out"; width: 120px; clicked => { root.logout(); } }
-                    Text { text: root.status; color: Theme.accent; vertical-alignment: center; font-size: 13px; }
-                }
             }
-        }
         }
     }
 
