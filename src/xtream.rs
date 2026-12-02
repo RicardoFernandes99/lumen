@@ -247,7 +247,8 @@ impl Client {
             _ => "get_series_categories",
         };
         let v = get_json(&self.agent, &self.api(&format!("&action={action}")))?;
-        let mut out = vec![Category { id: String::new(), name: "All".into() }];
+        let all = match kind { Kind::Live => "All channels", Kind::Movie => "All movies", _ => "All series" };
+        let mut out = vec![Category { id: String::new(), name: all.into() }];
         if let Some(arr) = v.as_array() {
             for c in arr {
                 out.push(Category { id: s(c, "category_id"), name: s(c, "category_name") });

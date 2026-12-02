@@ -86,6 +86,12 @@ struct State {
     /// full XMLTV guide (once per session), by channel id
     xmltv: Option<Rc<xtream::XmlTv>>,
     xmltv_loading: bool,
+    /// category list: filter text, visible rows -> categories index, selected category (real index)
+    cat_filter: String,
+    cat_view: Vec<usize>,
+    cat_sel: usize,
+    /// grid order: "" (provider order) | newest | rating | az
+    sort: String,
 }
 
 struct Details {
@@ -167,7 +173,7 @@ fn load_tab(ui: &AppWindow, tab: &str) {
         ui.set_screen("browse".into());
         ui.set_in_series(false);
         ui.set_search("".into());
-        ui.set_categories(model(vec![CategoryData { id: "fav".into(), name: "My list".into() }]));
+        ui.set_categories(model(vec![CategoryData { id: "fav".into(), name: "My list".into(), count: "".into() }]));
         ui.set_selected_category(0);
         ui.set_busy(false);
         with(|s| {
@@ -204,13 +210,17 @@ fn load_tab(ui: &AppWindow, tab: &str) {
         match r {
             Ok(cats) => {
                 let pending = with(|s| s.pending_cat.take());
+                let have_catalog = with(|s| s.catalog.is_some()) && kind != Kind::Live;
                 let first = pending
                     .and_then(|id| cats.iter().position(|c| c.id == id))
-                    .unwrap_or(if cats.len() > 1 { 1 } else { 0 });
-                ui.set_categories(model(
-                    cats.iter().map(|c| CategoryData { id: c.id.clone().into(), name: c.name.clone().into() }).collect(),
-                ));
-                with(|s| s.categories = cats);
+                    .unwrap_or(if cats.len() > 1 && !have_catalog { 1 } else { 0 });
+                with(|s| {
+                    s.categories = cats;
+                    s.cat_filter.clear();
+                    s.cat_sel = first;
+                });
+                ui.set_cat_search("".into());
+                render_categories(ui);
                 load_category(ui, first as i32);
             }
             Err(e) => {
@@ -221,9 +231,64 @@ fn load_tab(ui: &AppWindow, tab: &str) {
     });
 }
 
+/// Category column: names + title counts (from the catalogue), filtered by the category search.
+fn render_categories(ui: &AppWindow) {
+    let (rows, sel) = with(|s| {
+        let f = s.cat_filter.to_lowercase();
+        let items: Option<&[Item]> = match (s.catalog.as_ref(), s.tab) {
+            (Some(c), Some(Kind::Movie)) => Some(&c.movies),
+            (Some(c), Some(Kind::Series)) => Some(&c.series),
+            _ => None,
+        };
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        if let Some(items) = items {
+            for i in items {
+                *counts.entry(i.category.as_str()).or_default() += 1;
+            }
+        }
+        let total = items.map(|i| i.len()).unwrap_or(0);
+        s.cat_view = (0..s.categories.len()).filter(|&i| f.is_empty() || s.categories[i].name.to_lowercase().contains(&f)).collect();
+        let rows: Vec<CategoryData> = s
+            .cat_view
+            .iter()
+            .map(|&i| {
+                let c = &s.categories[i];
+                let n = if c.id.is_empty() { total } else { counts.get(c.id.as_str()).copied().unwrap_or(0) };
+                CategoryData { id: c.id.clone().into(), name: c.name.clone().into(), count: if items.is_some() { n.to_string() } else { String::new() }.into() }
+            })
+            .collect();
+        let sel = s.cat_view.iter().position(|&i| i == s.cat_sel).map(|p| p as i32).unwrap_or(-1);
+        (rows, sel)
+    });
+    ui.set_categories(model(rows));
+    ui.set_selected_category(sel);
+}
+
 fn load_category(ui: &AppWindow, idx: i32) {
-    ui.set_selected_category(idx);
+    with(|s| s.cat_sel = idx.max(0) as usize);
+    let shown_idx = with(|s| s.cat_view.iter().position(|&i| i == idx.max(0) as usize).map(|p| p as i32).unwrap_or(-1));
+    ui.set_selected_category(shown_idx);
     ui.set_in_series(false);
+    // movies / series: the catalogue is already in memory, no need to ask the server again
+    let local = with(|s| {
+        let cat = s.categories.get(idx as usize).map(|c| c.id.clone()).unwrap_or_default();
+        let list = match (s.catalog.as_ref(), s.tab) {
+            (Some(c), Some(Kind::Movie)) => &c.movies,
+            (Some(c), Some(Kind::Series)) => &c.series,
+            _ => return None,
+        };
+        Some(list.iter().filter(|i| cat.is_empty() || i.category == cat).cloned().collect::<Vec<Item>>())
+    });
+    if let Some(items) = local {
+        with(|s| {
+            s.gen += 1;
+            s.series = None;
+            s.items = items;
+        });
+        ui.set_busy(false);
+        refresh_items(ui);
+        return;
+    }
     ui.set_busy(true);
     ui.set_status("Loading…".into());
     let (client, kind, cat, gen) = with(|s| {
@@ -262,6 +327,14 @@ fn refresh_items(ui: &AppWindow) {
         };
         let f = s.filter.to_lowercase();
         s.shown = (0..source.len()).filter(|&i| f.is_empty() || source[i].name.to_lowercase().contains(&f)).collect();
+        if s.series.is_none() {
+            match s.sort.as_str() {
+                "newest" => s.shown.sort_by(|&a, &b| source[b].added.cmp(&source[a].added)),
+                "rating" => s.shown.sort_by(|&a, &b| source[b].rating.partial_cmp(&source[a].rating).unwrap_or(std::cmp::Ordering::Equal)),
+                "az" => s.shown.sort_by_cached_key(|&i| source[i].name.to_lowercase()),
+                _ => {}
+            }
+        }
         let rows: Vec<ItemData> = s
             .shown
             .iter()
@@ -1995,7 +2068,24 @@ fn main() -> Result<(), slint::PlatformError> {
         let w = ui.as_weak();
         ui.on_select_tab(move |t| load_tab(&w.unwrap(), &t));
         let w = ui.as_weak();
-        ui.on_select_category(move |i| load_category(&w.unwrap(), i));
+        ui.on_select_category(move |i| {
+            let real = with(|s| s.cat_view.get(i as usize).copied());
+            if let Some(real) = real {
+                load_category(&w.unwrap(), real as i32);
+            }
+        });
+        let w = ui.as_weak();
+        ui.on_cat_search_changed(move |t| {
+            with(|s| s.cat_filter = t.to_string());
+            render_categories(&w.unwrap());
+        });
+        let w = ui.as_weak();
+        ui.on_set_sort(move |k| {
+            with(|s| s.sort = k.to_string());
+            let ui = w.unwrap();
+            ui.set_sort(k);
+            refresh_items(&ui);
+        });
         let w = ui.as_weak();
         ui.on_open_item(move |i| open_item(&w.unwrap(), i));
         ui.on_request_images(request_images);

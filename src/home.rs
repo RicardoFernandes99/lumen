@@ -23,8 +23,20 @@ pub fn fetch(client: &Client) -> Result<Catalog, String> {
     let movie_cats = client.categories(Kind::Movie).unwrap_or_default();
     let series_cats = client.categories(Kind::Series).unwrap_or_default();
     let live_cats = client.categories(Kind::Live).unwrap_or_default();
-    let movies = movies.join().map_err(|_| "worker crashed".to_string())??;
-    let series = series.join().map_err(|_| "worker crashed".to_string())?.unwrap_or_default();
+    let mut movies = movies.join().map_err(|_| "worker crashed".to_string())?.unwrap_or_default();
+    let mut series = series.join().map_err(|_| "worker crashed".to_string())?.unwrap_or_default();
+    // servers sometimes answer a big list with [] or time out: try those once more
+    for _ in 0..2 {
+        if movies.is_empty() {
+            movies = client.items(Kind::Movie, "").unwrap_or_default();
+        }
+        if series.is_empty() {
+            series = client.items(Kind::Series, "").unwrap_or_default();
+        }
+    }
+    if movies.is_empty() && series.is_empty() {
+        return Err("the server returned no movies or series".into());
+    }
     let live_count = live.join().ok().and_then(|r| r.ok()).map(|v| v.len()).unwrap_or(0);
     Ok(Catalog { movies, series, movie_cats, series_cats, live_cats, live_count })
 }
