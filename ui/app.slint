@@ -450,7 +450,22 @@ export component AppWindow inherits Window {
     min-width: 900px;
     min-height: 560px;
     // Transparent while playing so the video (drawn underneath by mpv) shows through.
-    background: root.screen == "player" ? transparent : Theme.bg;
+    background: root.screen == "player" || root.live-preview ? transparent : Theme.bg;
+
+    // ---- live preview (video box on the Live TV page; Rust squeezes mpv's picture into it)
+    in-out property <bool> live-preview;
+    in-out property <int> live-selected: -1;
+    in property <string> preview-title;
+    in property <bool> preview-fav;
+    callback watch-live(int);
+    callback watch-preview();
+    callback toggle-preview-fav();
+    out property <length> win-w: self.width;
+    out property <length> win-h: self.height;
+    out property <length> pv-w: max(320px, min(600px, self.width * 0.36));
+    out property <length> pv-h: self.pv-w * 9 / 16;
+    out property <length> pv-x: self.width - self.pv-w - 28px;
+    out property <length> pv-y: 72px + 22px;
     default-font-size: 14px;
 
     // ---- shared state
@@ -620,7 +635,7 @@ export component AppWindow inherits Window {
             source: root.hero-items[root.hero-index].image;
             image-fit: cover; opacity: 0.16;
         }
-        Rectangle { background: @linear-gradient(180deg, #0b0e14a0 0%, #0b0e14f0 55%, #0b0e14 100%); }
+        if !root.live-preview : Rectangle { background: @linear-gradient(180deg, #0b0e14a0 0%, #0b0e14f0 55%, #0b0e14 100%); }
 
         VerticalLayout {
             // ---------------- top bar
@@ -708,8 +723,34 @@ export component AppWindow inherits Window {
                 padding-left: 28px; padding-right: 28px; padding-bottom: 10px; spacing: 6px; alignment: start;
                 for s[i] in root.seasons : Pill { label: "Season " + s; active: s == root.selected-season; clicked => { root.select-season(s); } }
             }
+            // live: channel list
+            if root.tab == "live" : ListView {
+                vertical-stretch: 1;
+                for it[i] in root.items : Rectangle {
+                    height: 62px;
+                    init => { root.request-images(i, 1); }
+                    Rectangle {
+                        x: 20px; width: parent.width - 40px; y: 2px; height: parent.height - 4px; border-radius: 12px;
+                        background: i == root.live-selected ? #ffffff1a : (lra.has-hover ? #ffffff0c : transparent);
+                        HorizontalLayout { padding-left: 8px; padding-right: 14px; spacing: 14px;
+                            Text { width: 34px; text: i + 1; color: #ffffff50; font-size: 12px; font-weight: 700; horizontal-alignment: right; vertical-alignment: center; }
+                            Rectangle { y: 8px; width: 66px; height: 42px; border-radius: 8px; background: #ffffff0d;
+                                if it.has-image : Image { x: 6px; y: 5px; width: parent.width - 12px; height: parent.height - 10px; source: it.image; image-fit: contain; } }
+                            Text { horizontal-stretch: 1; text: it.name; color: i == root.live-selected ? white : #d3d8e0; font-size: 14px;
+                                   font-weight: i == root.live-selected ? 700 : 500; vertical-alignment: center; overflow: elide; }
+                            if it.fav : Text { text: "★"; color: #ffd166; font-size: 13px; vertical-alignment: center; }
+                            if i == root.live-selected && root.live-preview : Rectangle { y: 26px; width: 8px; height: 8px; border-radius: 4px; background: Theme.danger; }
+                        }
+                        lra := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-item(i); }
+                            double-clicked => { root.watch-live(i); }
+                        }
+                    }
+                }
+            }
             // grid
-            grid := Rectangle {
+            if root.tab != "live" : grid := Rectangle {
                 vertical-stretch: 1;
                 property <bool> live: root.tab == "live" && !root.in-series;
                 property <bool> episodes: root.in-series;
@@ -749,6 +790,35 @@ export component AppWindow inherits Window {
             }
         }
 
+                // live: preview column
+                if root.tab == "live" : VerticalLayout {
+                    width: root.pv-w + 28px;
+                    padding-right: 28px; padding-top: 22px; spacing: 16px; alignment: start;
+                    Rectangle {
+                        height: root.pv-h;
+                        background: root.live-preview ? transparent : #ffffff08;
+                        border-width: 1px; border-color: #ffffff1c;
+                        if !root.live-preview : VerticalLayout { alignment: center; spacing: 8px;
+                            Text { text: "Preview"; color: white; font-size: 16px; font-weight: 800; horizontal-alignment: center; }
+                            Text { text: "Click a channel to watch it here while you browse"; color: Theme.dim; font-size: 12px; horizontal-alignment: center; }
+                        }
+                        if root.live-preview && root.player-msg != "" : Rectangle {
+                            width: pmt.preferred-width + 28px; height: 34px; border-radius: 17px; background: #000000b0;
+                            pmt := Text { text: root.player-msg; color: white; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        TouchArea { double-clicked => { root.watch-preview(); } }
+                    }
+                    if root.live-preview : HorizontalLayout { spacing: 10px;
+                        Rectangle { y: 4px; width: 44px; height: 22px; border-radius: 6px; background: Theme.danger;
+                            Text { text: "LIVE"; color: white; font-size: 11px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
+                        Text { text: root.preview-title; color: white; font-size: 18px; font-weight: 800; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                    }
+                    if root.live-preview : HorizontalLayout { spacing: 10px; alignment: start;
+                        PillButton { label: "Watch fullscreen"; primary: true; icon: "play"; clicked => { root.watch-preview(); } }
+                        PillButton { label: root.preview-fav ? "In my list" : "My list"; icon: root.preview-fav ? "star-on" : "star"; clicked => { root.toggle-preview-fav(); } }
+                    }
+                    Text { text: "Tip: double-click a channel (or the preview) to watch fullscreen. Esc comes back here."; color: #ffffff55; font-size: 11px; wrap: word-wrap; }
+                }
             }
 
             // ---------------- details page

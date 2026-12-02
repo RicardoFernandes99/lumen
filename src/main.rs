@@ -78,6 +78,9 @@ struct State {
     sub_filter: String,
     sub_sort: String,
     sub_view: Vec<usize>,
+    /// live channel playing in the small preview on the Live TV page
+    preview: Option<Item>,
+    margins: [i32; 4],
 }
 
 struct Details {
@@ -151,6 +154,9 @@ fn kind_of(tab: &str) -> Kind {
 }
 
 fn load_tab(ui: &AppWindow, tab: &str) {
+    if tab != "live" {
+        stop_preview(ui);
+    }
     if tab == "mylist" {
         ui.set_tab(tab.into());
         ui.set_screen("browse".into());
@@ -385,6 +391,7 @@ fn open_item(ui: &AppWindow, row: i32) {
     let Some(item) = item else { return };
     match item.kind {
         Kind::Series | Kind::Movie => open_details(ui, item),
+        Kind::Live if ui.get_tab() == "live" => preview_live(ui, item, row),
         _ => play(ui, item),
     }
 }
@@ -440,6 +447,10 @@ fn play(ui: &AppWindow, item: Item) {
 
 /// Play an item; `ctx` is the series it belongs to (episodes). Resumes from history.
 fn play_with_ctx(ui: &AppWindow, item: Item, ctx: Option<SeriesCtx>) {
+    if with(|s| s.preview.take()).is_some() {
+        ui.set_live_preview(false);
+        set_video_margins(ui, false);
+    }
     let screen = ui.get_screen().to_string();
     let url = with(|s| {
         if screen != "player" {
@@ -633,6 +644,14 @@ fn mpv_slang(langs: &[String]) -> String {
 }
 
 fn stop_playback(ui: &AppWindow) {
+    if with(|s| s.preview.is_some()) && ui.get_screen() == "player" {
+        if ui.window().is_fullscreen() {
+            ui.window().set_fullscreen(false);
+        }
+        ui.set_screen("browse".into());
+        set_video_margins(ui, true);
+        return;
+    }
     save_progress(true);
     PENDING_URL.with(|p| p.borrow_mut().take());
     MPV.with(|m| {
@@ -656,6 +675,102 @@ fn stop_playback(ui: &AppWindow) {
         ui.set_screen("browse".into());
         refresh_items(ui); // updates progress bars
     }
+}
+
+// ------------------------------------------------------------------ live preview
+
+/// Squeeze mpv's picture into the preview box (on = true) or back to the full window.
+fn set_video_margins(ui: &AppWindow, on: bool) {
+    let (w, h) = (ui.get_win_w().max(1.0), ui.get_win_h().max(1.0));
+    let r = if on {
+        let (x, y, pw, ph) = (ui.get_pv_x(), ui.get_pv_y(), ui.get_pv_w(), ui.get_pv_h());
+        [x / w, (w - x - pw) / w, y / h, (h - y - ph) / h]
+    } else {
+        [0.0; 4]
+    };
+    let key = r.map(|v| (v * 10000.0) as i32);
+    if with(|s| std::mem::replace(&mut s.margins, key) == key) {
+        return;
+    }
+    MPV.with(|m| {
+        if let Some(m) = m.borrow().as_ref() {
+            for (name, v) in ["video-margin-ratio-left", "video-margin-ratio-right", "video-margin-ratio-top", "video-margin-ratio-bottom"].iter().zip(r) {
+                m.set_property(name, &format!("{:.4}", v.clamp(0.0, 0.95)));
+            }
+        }
+    });
+}
+
+fn preview_live(ui: &AppWindow, item: Item, row: i32) {
+    ui.set_live_selected(row);
+    if with(|s| s.preview.as_ref().map(|p| p.id == item.id).unwrap_or(false)) {
+        return;
+    }
+    let url = with(|s| {
+        s.preview = Some(item.clone());
+        s.playing = Some(item.clone());
+        s.ctx = None;
+        s.play_started = Some(Instant::now());
+        s.play_ok = false;
+        s.resume_at = 0.0;
+        s.sub_auto_pending = false;
+        s.client.as_ref().map(|c| c.stream_url(&item)).unwrap_or_default()
+    });
+    ui.set_preview_title(item.name.clone().into());
+    ui.set_preview_fav(with(|s| s.lib.is_fav("live", &item.id)));
+    ui.set_player_msg("Loading…".into());
+    ui.set_live_preview(true);
+    with(|s| s.margins = [-1; 4]);
+    set_video_margins(ui, true);
+    let ready = MPV.with(|m| m.borrow().as_ref().map(|m| m.has_render_context()).unwrap_or(false));
+    if ready {
+        load_url(ui, &url);
+    } else {
+        PENDING_URL.with(|p| *p.borrow_mut() = Some(url));
+    }
+    ui.window().request_redraw();
+}
+
+/// From the preview to the full player, without reloading the stream.
+fn watch_preview(ui: &AppWindow) {
+    let Some(item) = with(|s| s.preview.clone()) else { return };
+    ui.set_now_playing(item.name.clone().into());
+    ui.set_now_sub("".into());
+    ui.set_now_over("LIVE TV".into());
+    ui.set_is_live(true);
+    ui.set_has_next(false);
+    ui.set_ended(false);
+    ui.set_controls_visible(true);
+    ui.set_subs_open(false);
+    ui.set_tracks_open(false);
+    with(|s| s.last_activity = Some(Instant::now()));
+    set_video_margins(ui, false);
+    ui.set_screen("player".into());
+}
+
+fn stop_preview(ui: &AppWindow) {
+    if with(|s| s.preview.take()).is_none() {
+        return;
+    }
+    MPV.with(|m| {
+        if let Some(m) = m.borrow().as_ref() {
+            let _ = m.command(&["stop"]);
+        }
+    });
+    with(|s| s.playing = None);
+    ui.set_live_preview(false);
+    ui.set_live_selected(-1);
+    set_video_margins(ui, false);
+}
+
+fn preview_fav(ui: &AppWindow) {
+    let Some(item) = with(|s| s.preview.clone()) else { return };
+    let on = with(|s| {
+        let on = s.lib.toggle_fav(Entry::from_item(&item));
+        s.lib.save();
+        on
+    });
+    ui.set_preview_fav(on);
 }
 
 // ------------------------------------------------------------------ home
@@ -844,6 +959,7 @@ fn set_hero(ui: &AppWindow, list: Vec<(Item, VodInfo)>) {
 }
 
 fn go_home(ui: &AppWindow) {
+    stop_preview(ui);
     with(|s| {
         s.series = None;
         s.gen += 1;
@@ -867,6 +983,7 @@ fn home_cat(ui: &AppWindow, tab: &str, idx: i32) {
 // ------------------------------------------------------------------ details page
 
 fn open_details(ui: &AppWindow, item: Item) {
+    stop_preview(ui);
     let screen = ui.get_screen().to_string();
     let gen = with(|s| {
         s.gen += 1;
@@ -1244,7 +1361,10 @@ fn home_forget(ui: &AppWindow, idx: i32) {
 }
 
 fn tick(ui: &AppWindow) {
-    if ui.get_screen() != "player" {
+    if ui.get_live_preview() && ui.get_screen() != "player" {
+        set_video_margins(ui, true); // follows window resizes
+    }
+    if ui.get_screen() != "player" && !ui.get_live_preview() {
         return;
     }
     progress_tick();
@@ -1702,7 +1822,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 RenderingState::BeforeRendering => {
                     if let Some(ui) = weak.upgrade() {
-                        if ui.get_screen() == "player" {
+                        if ui.get_screen() == "player" || ui.get_live_preview() {
                             let size = ui.window().size();
                             MPV.with(|m| {
                                 if let Some(m) = m.borrow().as_ref() {
@@ -1950,6 +2070,16 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_active_sub("".into());
             ui.set_sub_status("Subtitles off".into());
         });
+        let w = ui.as_weak();
+        ui.on_watch_live(move |row| {
+            let ui = w.unwrap();
+            open_item(&ui, row);
+            watch_preview(&ui);
+        });
+        let w = ui.as_weak();
+        ui.on_watch_preview(move || watch_preview(&w.unwrap()));
+        let w = ui.as_weak();
+        ui.on_toggle_preview_fav(move || preview_fav(&w.unwrap()));
         let w = ui.as_weak();
         ui.on_sub_lang_toggle(move |i| sub_lang_toggle(&w.unwrap(), i));
         let w = ui.as_weak();

@@ -164,6 +164,7 @@ impl Mpv {
             m.set_option("sub-codepage", "auto");
             // embedded subtitle tracks: only auto-select ones in the user's languages
             // (slang is set per file from the config); never fall back to a "default" track
+            m.set_option("background-color", "#0b0e14"); // matches the UI behind the live preview
             m.set_option("subs-fallback", "no");
             m.set_option("subs-fallback-forced", "no");
             // debug: extra options, e.g. FERRO_MPV_OPTS="vf=format=nv12;gpu-debug=yes"
