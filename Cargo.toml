@@ -30,6 +30,9 @@ rfd = "0.18"
 [target.'cfg(target_os = "android")'.dependencies]
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-android-activity-06"] }
 ndk-context = "0.1"
+jni = "0.21"
+ndk-sys = { version = "0.6", features = ["media"] }
+rqrr = "0.9"
 
 # The Android app is this library (src/android.rs); on Windows it builds to an empty stub.
 [lib]
@@ -56,6 +59,13 @@ target_sdk_version = 35
 [[package.metadata.android.uses_permission]]
 name = "android.permission.INTERNET"
 
+[[package.metadata.android.uses_permission]]
+name = "android.permission.CAMERA"
+
+[[package.metadata.android.uses_feature]]
+name = "android.hardware.camera"
+required = false
+
 [package.metadata.android.application]
 label = "Lumen"
 # Xtream servers are usually plain http
@@ -63,6 +73,15 @@ uses_cleartext_traffic = true
 
 [package.metadata.android.application.activity]
 config_changes = "orientation|screenSize|screenLayout|keyboardHidden"
+launch_mode = "singleTask"
+# portrait for signing in; the app turns landscape once signed in (set_landscape)
+orientation = "portrait"
+
+# "Sign in with QR": the desktop's Share account QR is a lumen://login?d=... link
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.VIEW"]
+categories = ["android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"]
+data = [{ scheme = "lumen", host = "login" }]
 
 [build-dependencies]
 slint-build = "1.19"

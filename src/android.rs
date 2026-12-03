@@ -10,6 +10,11 @@ mod config;
 #[path = "mpv.rs"]
 #[allow(dead_code)]
 mod mpv;
+#[path = "android_qr.rs"]
+mod qr;
+#[path = "share.rs"]
+#[allow(dead_code)]
+mod share;
 #[path = "xtream.rs"]
 #[allow(dead_code)]
 mod xtream;
@@ -25,12 +30,170 @@ thread_local! {
     static MPV: RefCell<Option<mpv::Mpv>> = const { RefCell::new(None) };
     static CHANNELS: RefCell<Vec<Item>> = const { RefCell::new(Vec::new()) };
     static CLIENT: RefCell<Option<Client>> = const { RefCell::new(None) };
+    /// the NativeActivity (jobject); ndk_context's context is the Application, which has no getIntent
+    static ACTIVITY: std::cell::Cell<*mut std::ffi::c_void> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+    static SCANNER: RefCell<Option<qr::Scanner>> = const { RefCell::new(None) };
 }
 
 // libavcodec: give FFmpeg (and mpv's Android audio output) the Java VM, as mpv-android does.
 #[link(name = "avcodec")]
 extern "C" {
     fn av_jni_set_java_vm(vm: *mut std::ffi::c_void, log_ctx: *mut std::ffi::c_void) -> std::ffi::c_int;
+}
+
+/// Run `f` with a JNI env and the activity; any Java exception is cleared and gives None.
+fn with_activity<R>(f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> jni::errors::Result<R>) -> Option<R> {
+    let vm = unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) }.ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let act = unsafe { jni::objects::JObject::from_raw(ACTIVITY.with(|a| a.get()).cast()) };
+    if act.is_null() {
+        return None;
+    }
+    let r = f(&mut env, &act);
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+        return None;
+    }
+    r.ok()
+}
+
+/// The link the app was opened with (a `lumen://login?d=...` link), if any.
+fn intent_link() -> Option<String> {
+    with_activity(|env, act| {
+        let intent = env.call_method(act, "getIntent", "()Landroid/content/Intent;", &[])?.l()?;
+        if intent.is_null() {
+            return Ok(None);
+        }
+        let data = env.call_method(&intent, "getDataString", "()Ljava/lang/String;", &[])?.l()?;
+        if data.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(env.get_string(&jni::objects::JString::from(data))?.into()))
+    })
+    .flatten()
+}
+
+const CAMERA: &str = "android.permission.CAMERA";
+
+fn has_camera_permission() -> bool {
+    with_activity(|env, act| {
+        let p = env.new_string(CAMERA)?;
+        env.call_method(act, "checkSelfPermission", "(Ljava/lang/String;)I", &[(&p).into()])?.i()
+    }) == Some(0)
+}
+
+fn request_camera_permission() {
+    with_activity(|env, act| {
+        let p = env.new_string(CAMERA)?;
+        let arr = env.new_object_array(1, "java/lang/String", &p)?;
+        env.call_method(act, "requestPermissions", "([Ljava/lang/String;I)V", &[(&arr).into(), 1.into()])?;
+        Ok(())
+    });
+}
+
+/// Screen rotation in degrees (0 / 90 / 180 / 270).
+fn display_rotation() -> i32 {
+    with_activity(|env, act| {
+        let wm = env.call_method(act, "getWindowManager", "()Landroid/view/WindowManager;", &[])?.l()?;
+        let d = env.call_method(&wm, "getDefaultDisplay", "()Landroid/view/Display;", &[])?.l()?;
+        env.call_method(&d, "getRotation", "()I", &[])?.i()
+    })
+    .unwrap_or(1)
+        * 90
+}
+
+/// RGBA frame -> preview image, rotated by `rot` degrees.
+fn preview(rgba: &[u8], w: usize, h: usize, rot: i32) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+    let (ow, oh) = if rot % 180 == 0 { (w, h) } else { (h, w) };
+    let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(ow as u32, oh as u32);
+    let px = buf.make_mut_slice();
+    for oy in 0..oh {
+        for ox in 0..ow {
+            let (x, y) = match rot {
+                90 => (oy, h - 1 - ox),
+                180 => (w - 1 - ox, h - 1 - oy),
+                270 => (w - 1 - oy, ox),
+                _ => (ox, oy),
+            };
+            let i = (y * w + x) * 4;
+            px[oy * ow + ox] = slint::Rgba8Pixel { r: rgba[i], g: rgba[i + 1], b: rgba[i + 2], a: 255 };
+        }
+    }
+    buf
+}
+
+/// Portrait while signing in, landscape (either way round) once signed in.
+fn set_landscape(on: bool) {
+    // ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE = 6, SCREEN_ORIENTATION_PORTRAIT = 1
+    let o = if on { 6 } else { 1 };
+    with_activity(|env, act| env.call_method(act, "setRequestedOrientation", "(I)V", &[o.into()]).map(|_| ()));
+}
+
+/// Sign in from a shared `lumen://login` link (keeps its subtitle keys and languages too).
+fn sign_in_link(ui: &AppWindow, link: &str) -> bool {
+    let Some(p) = share::parse(link) else { return false };
+    let mut c = config::Config::load();
+    if !p.os_key.is_empty() {
+        c.opensubtitles_key = p.os_key.clone();
+    }
+    if !p.subdl_key.is_empty() {
+        c.subdl_key = p.subdl_key.clone();
+    }
+    if !p.langs.is_empty() {
+        c.sub_langs = p.langs.clone();
+    }
+    c.save();
+    ui.set_server(p.server.into());
+    ui.set_username(p.user.into());
+    ui.set_password(p.pass.into());
+    ui.invoke_sign_in();
+    true
+}
+
+fn start_scan(ui: &AppWindow) {
+    ui.set_scan_status("".into());
+    ui.set_camera(slint::Image::default());
+    ui.set_screen("scan".into());
+    let weak = ui.as_weak();
+    let rot = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let rot2 = rot.clone();
+    let found = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let on_frame: qr::OnFrame = Box::new(move |gray, rgba, w, h| {
+        use std::sync::atomic::Ordering;
+        if found.load(Ordering::Relaxed) {
+            return;
+        }
+        let img = preview(rgba, w, h, rot2.load(Ordering::Relaxed));
+        let link = qr::decode(gray, w, h);
+        if link.is_some() {
+            found.store(true, Ordering::Relaxed);
+        }
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if ui.get_screen() != "scan" {
+                return;
+            }
+            ui.set_camera(slint::Image::from_rgba8(img));
+            if let Some(link) = link {
+                SCANNER.with(|s| s.borrow_mut().take());
+                ui.set_screen("login".into());
+                if !sign_in_link(&ui, &link) {
+                    ui.set_status("That QR code is not a Lumen account code".into());
+                }
+            }
+        });
+    });
+    match qr::Scanner::start(on_frame) {
+        Ok((s, sensor)) => {
+            let r = (sensor - display_rotation() + 360) % 360;
+            rot.store(r, std::sync::atomic::Ordering::Relaxed);
+            log(&format!("qr: scanning (preview rotation {r})"));
+            SCANNER.with(|x| *x.borrow_mut() = Some(s));
+        }
+        Err(e) => {
+            log(&format!("qr: {e}"));
+            ui.set_scan_status(e.into());
+        }
+    }
 }
 
 /// Run `work` on a thread, then `done` on the UI thread.
@@ -57,6 +220,7 @@ fn android_main(app: slint::android::AndroidApp) {
         let vm = ndk_context::android_context().vm();
         av_jni_set_java_vm(vm, std::ptr::null_mut());
     }
+    ACTIVITY.with(|a| a.set(app.activity_as_ptr()));
     slint::android::init(app).expect("slint android init");
     if let Err(e) = run() {
         log(&format!("error: {e}"));
@@ -157,6 +321,7 @@ fn run() -> Result<(), slint::PlatformError> {
                     ui.set_channels(ModelRc::from(Rc::new(VecModel::from(rows))));
                     CHANNELS.with(|c| *c.borrow_mut() = list);
                     CLIENT.with(|c| *c.borrow_mut() = Some(client));
+                    set_landscape(true);
                     ui.set_screen("channels".into());
                 }
                 Err(e) => ui.set_status(e.into()),
@@ -195,8 +360,41 @@ fn run() -> Result<(), slint::PlatformError> {
         ui.set_screen("channels".into());
     });
 
-    // auto sign-in with the saved account
-    if cfg.account.is_some() {
+    let w = ui.as_weak();
+    ui.on_scan_qr(move || {
+        let ui = w.unwrap();
+        ui.set_status("".into());
+        if has_camera_permission() {
+            return start_scan(&ui);
+        }
+        // ask, then wait for the answer (NativeActivity gets no permission callback)
+        request_camera_permission();
+        let timer = Rc::new(slint::Timer::default());
+        let (t, w, tries) = (timer.clone(), ui.as_weak(), std::cell::Cell::new(0));
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(400), move || {
+            tries.set(tries.get() + 1);
+            let Some(ui) = w.upgrade() else { return };
+            if has_camera_permission() {
+                t.stop();
+                start_scan(&ui);
+            } else if tries.get() > 75 {
+                t.stop();
+                ui.set_status("Camera permission is needed to scan the QR code".into());
+            }
+        });
+        std::mem::forget(timer); // lives until it stops itself
+    });
+
+    let w = ui.as_weak();
+    ui.on_scan_cancel(move || {
+        SCANNER.with(|s| s.borrow_mut().take());
+        w.unwrap().set_screen("login".into());
+    });
+
+    // opened from a lumen://login link: sign in with the shared account
+    if intent_link().is_some_and(|l| sign_in_link(&ui, &l)) {
+        log("qr: signed in from a shared link");
+    } else if cfg.account.is_some() {
         ui.invoke_sign_in();
     }
     ui.run()

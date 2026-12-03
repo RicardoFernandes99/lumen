@@ -30,6 +30,7 @@ VOD = [
 VOD_TMDB = {"301": "463272", "302": "27205"}
 
 # Extra filler titles + generated artwork so the poster grid can be tested.
+SERIES = [{"series_id": 401, "name": "EN - Dexter: Resurrection (2025) (US)", "category_id": "20", "tmdb": "259909", "releaseDate": "2025-07-11"}]
 IMG = "http://127.0.0.1:{port}/img/{kind}/{n}.bmp"
 for i in range(40):
     VOD.append({"stream_id": 1000 + i, "name": f"Sample Movie {i + 1} ({1990 + i})", "category_id": "11" if i % 3 else "10",
@@ -66,7 +67,6 @@ def make_bmp(w, h, seed, logo=False):
     hdr = b"BM" + struct.pack("<IHHI", 54 + len(data), 0, 0, 54)
     dib = struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, len(data), 2835, 2835, 0, 0)
     return hdr + dib + bytes(data)
-SERIES = [{"series_id": 401, "name": "EN - Dexter: Resurrection (2025) (US)", "category_id": "20", "tmdb": "259909", "releaseDate": "2025-07-11"}]
 
 
 class H(BaseHTTPRequestHandler):

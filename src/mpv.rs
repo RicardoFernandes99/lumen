@@ -87,7 +87,31 @@ struct GlReset {
     active_texture: unsafe extern "system" fn(u32),
     bind_framebuffer: unsafe extern "system" fn(u32, u32),
     color_mask: unsafe extern "system" fn(u8, u8, u8, u8),
+    get_integerv: unsafe extern "system" fn(u32, *mut i32),
+    is_enabled: unsafe extern "system" fn(u32) -> u8,
+    enable: unsafe extern "system" fn(u32),
+    viewport: unsafe extern "system" fn(i32, i32, i32, i32),
+    bind_texture: unsafe extern "system" fn(u32, u32),
 }
+
+/// GL state the UI renderer caches (Skia keeps its own idea of what is bound): saved before
+/// mpv draws and put back afterwards, so the UI does not draw with mpv's leftovers.
+struct GlSaved {
+    ints: [i32; 8],
+    viewport: [i32; 4],
+    caps: [u8; 5],
+}
+const SAVED_INTS: [u32; 8] = [
+    0x85B5, // GL_VERTEX_ARRAY_BINDING
+    0x8B8D, // GL_CURRENT_PROGRAM
+    0x8894, // GL_ARRAY_BUFFER_BINDING
+    0x88EF, // GL_PIXEL_UNPACK_BUFFER_BINDING
+    0x84E0, // GL_ACTIVE_TEXTURE
+    0x8069, // GL_TEXTURE_BINDING_2D (of the active unit)
+    0x8CA6, // GL_DRAW_FRAMEBUFFER_BINDING
+    0x0CF5, // GL_UNPACK_ALIGNMENT
+];
+const SAVED_CAPS: [u32; 5] = [0x0C11, 0x0BE2, 0x0B90, 0x0B71, 0x0B44]; // scissor, blend, stencil, depth, cull
 
 impl GlReset {
     fn load(gpa: &dyn Fn(&CStr) -> *const c_void) -> Option<Self> {
@@ -105,6 +129,11 @@ impl GlReset {
                 active_texture: f(gpa, c"glActiveTexture")?,
                 bind_framebuffer: f(gpa, c"glBindFramebuffer")?,
                 color_mask: f(gpa, c"glColorMask")?,
+                get_integerv: f(gpa, c"glGetIntegerv")?,
+                is_enabled: f(gpa, c"glIsEnabled")?,
+                enable: f(gpa, c"glEnable")?,
+                viewport: f(gpa, c"glViewport")?,
+                bind_texture: f(gpa, c"glBindTexture")?,
             })
         }
     }
@@ -127,6 +156,34 @@ impl GlReset {
         (self.active_texture)(0x84C0); // GL_TEXTURE0
         (self.color_mask)(1, 1, 1, 1);
         (self.bind_framebuffer)(0x8D40, 0); // GL_FRAMEBUFFER
+    }
+
+    unsafe fn save(&self) -> GlSaved {
+        let mut g = GlSaved { ints: [0; 8], viewport: [0; 4], caps: [0; 5] };
+        for (i, p) in SAVED_INTS.iter().enumerate() {
+            (self.get_integerv)(*p, &mut g.ints[i]);
+        }
+        (self.get_integerv)(0x0BA2, g.viewport.as_mut_ptr()); // GL_VIEWPORT
+        for (i, c) in SAVED_CAPS.iter().enumerate() {
+            g.caps[i] = (self.is_enabled)(*c);
+        }
+        g
+    }
+
+    unsafe fn restore(&self, g: &GlSaved) {
+        (self.bind_vertex_array)(g.ints[0] as u32);
+        (self.use_program)(g.ints[1] as u32);
+        (self.bind_buffer)(0x8892, g.ints[2] as u32);
+        (self.bind_buffer)(0x88EC, g.ints[3] as u32);
+        (self.active_texture)(g.ints[4] as u32);
+        (self.bind_texture)(0x0DE1, g.ints[5] as u32); // GL_TEXTURE_2D
+        (self.bind_framebuffer)(0x8D40, g.ints[6] as u32);
+        (self.pixel_storei)(0x0CF5, g.ints[7]);
+        (self.viewport)(g.viewport[0], g.viewport[1], g.viewport[2], g.viewport[3]);
+        for (i, c) in SAVED_CAPS.iter().enumerate() {
+            if g.caps[i] != 0 { (self.enable)(*c) } else { (self.disable)(*c) }
+        }
+        (self.color_mask)(1, 1, 1, 1);
     }
 }
 
@@ -294,9 +351,11 @@ impl Mpv {
             return;
         }
         unsafe {
-            if let Some(r) = &self.gl_reset {
+            let saved = self.gl_reset.as_ref().map(|r| {
+                let g = r.save();
                 r.apply();
-            }
+                g
+            });
             mpv_render_context_update(self.render);
             let mut fbo = MpvOpenGlFbo { fbo: 0, w: width, h: height, internal_format: 0 };
             let mut flip: c_int = 1;
@@ -308,6 +367,9 @@ impl Mpv {
                 MpvRenderParam { kind: PARAM_INVALID, data: ptr::null_mut() },
             ];
             mpv_render_context_render(self.render, params.as_mut_ptr());
+            if let (Some(r), Some(g)) = (&self.gl_reset, &saved) {
+                r.restore(g);
+            }
         }
     }
 

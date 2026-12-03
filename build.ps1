@@ -23,6 +23,12 @@ if ($Android) {
         if (-not $ndk) { Write-Error "No Android NDK: install it in Android Studio (SDK Manager -> SDK Tools -> NDK)"; exit 1 }
         $env:ANDROID_NDK_ROOT = $ndk.FullName
     }
+    # Slint's Android backend compiles a small Java helper: use Android Studio's bundled JDK if none is set
+    if (-not $env:JAVA_HOME) {
+        $jbr = Get-ChildItem "C:\Program Files\Android\*\jbr" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($jbr) { $env:JAVA_HOME = $jbr.FullName }
+    }
+    if ($env:JAVA_HOME) { $env:PATH = "$env:JAVA_HOME\bin;$env:PATH" }
     if (-not (Test-Path "$PSScriptRoot\android\libs\arm64-v8a\libmpv.so")) { & "$PSScriptRoot\tools\fetch_libmpv_android.ps1" }
     $env:PATH = "$sdk\platform-tools;" + $env:PATH
     $cmd = if ($Run) { "run" } else { "build" }
