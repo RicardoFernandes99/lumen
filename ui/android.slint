@@ -90,6 +90,7 @@ component PillButton inherits Rectangle {
     border-width: primary ? 0 : 1px; border-color: #ffffff26;
     HorizontalLayout { alignment: center; spacing: 9px;
         if icon == "play" : Path { y: (parent.height - 14px) / 2; width: 12px; height: 14px; commands: "M 0 0 L 12 7 L 0 14 Z"; fill: primary ? #0b0e14 : white; }
+        if icon == "cast" : Path { y: (parent.height - 18px) / 2; width: 18px; height: 18px; viewbox-width: 24; viewbox-height: 24; commands: "M2 16 A6 6 0 0 1 8 22 M2 12 A10 10 0 0 1 12 22 M2 8 L2 5 A2 2 0 0 1 4 3 L20 3 A2 2 0 0 1 22 5 L22 19 A2 2 0 0 1 20 21 L15 21"; stroke: primary ? #0b0e14 : white; stroke-width: 2px; fill: transparent; }
         if icon == "restart" : Path { y: (parent.height - 16px) / 2; width: 16px; height: 16px; viewbox-width: 16; viewbox-height: 16; commands: "M 3 8 A 5 5 0 1 0 5 4 M 5 0 L 5 4 L 1 4"; stroke: white; stroke-width: 1.8px; fill: transparent; }
         if icon == "heart" || icon == "heart-on" : Path { y: (parent.height - 18px) / 2; width: 18px; height: 18px; viewbox-width: 24; viewbox-height: 24;
             commands: "M12 20 L4.6 12.6 A4.4 4.4 0 0 1 12 6.4 A4.4 4.4 0 0 1 19.4 12.6 Z";
@@ -259,6 +260,7 @@ export component AppWindow inherits Window {
     in property <string> status;
     in property <bool> busy;
     in property <string> scan-status;
+    in property <bool> scan-tv;   // scanning the code on the TV app's sign-in screen
     // browsing
     in property <[Cat]> cats;
     in-out property <int> cat-index;
@@ -409,6 +411,29 @@ export component AppWindow inherits Window {
     property <bool> exit-armed;
     in-out property <bool> drawer;
     in-out property <bool> cat-sheet;
+    // cast to the Lumen app on a Samsung TV (src/cast.rs, tv/)
+    in-out property <bool> cast-sheet;
+    in property <bool> cast-on;          // linked to a TV
+    in property <string> cast-busy;      // "Opening Lumen on the TV…" while connecting
+    in property <string> cast-tv;        // the TV's name
+    in property <[string]> cast-tvs;     // TVs found
+    in property <bool> cast-searching;
+    in property <string> cast-msg;
+    in-out property <string> cast-ip;
+    in property <string> c-state;        // idle | loading | playing | paused | ended | error
+    in property <string> c-title;
+    in property <string> c-sub;
+    in property <float> c-pos;
+    in property <float> c-dur;
+    in property <bool> c-live;
+    in-out property <string> cast-return: "main";
+    callback open-cast();
+    callback cast-here();
+    callback cast-scan();
+    callback cast-pick(int);
+    callback cast-ip-go(string);
+    callback cast-cmd(string, float);    // toggle | seek | seekby | stop
+    callback cast-disconnect();
     property <bool> controls: true;
     property <length> top-inset: root.safe-area-insets.top;
     property <length> left-inset: root.safe-area-insets.left;
@@ -430,6 +455,8 @@ export component AppWindow inherits Window {
     function go-back() -> EventResult {
         if (root.screen == "player" && root.tracks-open) { root.tracks-open = false; return accept; }
         if (root.screen == "player") { root.stop(); return accept; }
+        if (root.cast-sheet) { root.cast-sheet = false; return accept; }
+        if (root.screen == "cast") { root.screen = root.cast-return; return accept; }
         if (root.screen == "details") { root.screen = "main"; return accept; }
         if (root.screen == "scan") { root.scan-cancel(); return accept; }
         if (root.screen == "main" && root.drawer) { root.drawer = false; return accept; }
@@ -509,7 +536,7 @@ export component AppWindow inherits Window {
         Rectangle { x: bx + box + th - arm; y: by + box; width: arm; height: th; background: accent; }
         Rectangle { x: bx + box; y: by + box + th - arm; width: th; height: arm; background: accent; }
         Text { x: 0; y: by / 2 - 14px; width: parent.width; text: "Scan the QR code"; color: white; font-size: 20px; font-weight: 700; horizontal-alignment: center; }
-        Text { x: 0; y: by / 2 + 14px; width: parent.width; text: root.scan-status != "" ? root.scan-status : "Lumen on your PC: Settings → Account → Share account"; color: #c9cfda; font-size: 13px; horizontal-alignment: center; }
+        Text { x: 0; y: by / 2 + 14px; width: parent.width; text: root.scan-status != "" ? root.scan-status : root.scan-tv ? "Point at the code on the TV" : "Lumen on your PC: Settings → Account → Share account"; color: #c9cfda; font-size: 13px; horizontal-alignment: center; }
         RoundButton { x: 16px; y: root.top-inset + 12px; icon: "M15 5 L8 12 L15 19"; clicked => { root.scan-cancel(); } }
         Button { x: (parent.width - 160px) / 2; y: by + box + (parent.height - by - box - 40px) / 2; width: 160px; height: 40px; text: "Cancel"; clicked => { root.scan-cancel(); } }
     }
@@ -621,6 +648,12 @@ export component AppWindow inherits Window {
                                 Rectangle { x: 104px; y: parent.height - 1px; height: 1px; background: #ffffff0d; }
                                 lta := TouchArea { clicked => { root.open-card(idx); } }
                             }
+                        }
+                        // nothing to show: My list empty, or an empty category
+                        if root.loading == "" && root.cards.length == 0 : VerticalLayout {
+                            alignment: center; spacing: 8px; padding: 32px;
+                            Text { text: root.tab == "mylist" ? "Your list is empty" : "Nothing here"; color: #eef1f6; font-size: 18px; font-weight: 700; horizontal-alignment: center; }
+                            Text { text: root.tab == "mylist" ? "Add movies, series or channels with the My list button on their page." : "This category has no items."; color: #8b93a3; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
                         }
                         // movies / series: poster grid
                         if root.loading == "" && root.tab != "live" : Rectangle {
@@ -778,6 +811,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 12px; alignment: start; height: 44px;
                                 Button { text: root.share-visible ? "Hide QR code" : "Share account (QR)"; clicked => { root.show-share(); } }
+                                Button { text: "Sign in a TV"; clicked => { root.cast-scan(); } }
                                 Button { text: "Reload catalogue"; clicked => { root.reload(); } }
                                 Button { text: "Sign out"; clicked => { root.sign-out(); } }
                             }
@@ -813,8 +847,10 @@ export component AppWindow inherits Window {
         Rectangle {
             x: 0; width: root.left-inset + 280px; background: #0f131b;
             TouchArea { }
-            VerticalLayout {
-                padding-top: root.top-inset + 14px; padding-left: root.left-inset + 12px; padding-right: 12px; spacing: 4px; alignment: start;
+            Flickable {
+            viewport-height: dvl.preferred-height;
+            dvl := VerticalLayout {
+                padding-top: root.top-inset + 14px; padding-bottom: 24px; padding-left: root.left-inset + 12px; padding-right: 12px; spacing: 4px; alignment: start;
                 HorizontalLayout { padding-left: 12px; height: 60px; Text { text: "Lumen"; color: white; font-size: 28px; font-weight: 800; vertical-alignment: center; } }
                 DrawerItem { label: "Home"; icon: "M3 11 L12 3 L21 11 M5 9 L5 21 L19 21 L19 9 M10 21 L10 14 L14 14 L14 21"; selected: root.tab == "home"; clicked => { root.drawer = false; root.select-tab("home"); } }
                 DrawerItem { label: "My list"; icon: "M 12 2 L 15 9 L 22 9.5 L 16.5 14 L 18.5 21 L 12 17 L 5.5 21 L 7.5 14 L 2 9.5 L 9 9 Z"; selected: root.tab == "mylist"; clicked => { root.drawer = false; root.select-tab("mylist"); } }
@@ -823,6 +859,7 @@ export component AppWindow inherits Window {
                 DrawerItem { label: "Series"; icon: "M4 9 L20 9 L20 20 L4 20 Z M6 6 L18 6 M8 3 L16 3"; selected: root.tab == "series"; clicked => { root.drawer = false; root.select-tab("series"); } }
                 Rectangle { height: 1px; background: #ffffff14; }
                 DrawerItem { label: "Settings"; icon: "M4 6 L20 6 M4 12 L20 12 M4 18 L20 18 M9 4 L9 8 M15 10 L15 14 M7 16 L7 20"; selected: root.tab == "settings"; clicked => { root.drawer = false; root.select-tab("settings"); } }
+            }
             }
         }
     }
@@ -917,6 +954,7 @@ export component AppWindow inherits Window {
                         if !root.d-series : PillButton { label: root.d-play-label; primary: true; icon: "play"; clicked => { root.play-movie(); } }
                         if !root.d-series && root.d-can-restart : PillButton { label: "Start over"; icon: "restart"; clicked => { root.play-restart(); } }
                         if root.d-series && root.d-continue != "" : PillButton { label: root.d-continue; primary: true; icon: "play"; clicked => { root.play-continue(); } }
+                        if !root.d-series || root.d-continue != "" : PillButton { label: root.cast-on ? "Play on " + root.cast-tv : "Play on TV"; icon: "cast"; clicked => { root.cast-here(); } }
                         PillButton { label: root.d-fav ? "In My list" : "My list"; icon: root.d-fav ? "heart-on" : "heart"; clicked => { root.toggle-fav(); } }
                         if root.d-series && root.seasons.length > 0 : Rectangle { width: 1px; background: #ffffff22; }
                         for sn[i] in root.seasons : Rectangle {
@@ -986,6 +1024,7 @@ export component AppWindow inherits Window {
                 if root.p-has-next : RoundButton { icon: "M5 5 L15 12 L5 19 Z M18 5 L18 19"; clicked => { root.play-next(); } }
                 if root.p-live : RoundButton { icon: "M4 5 L20 5 M4 10 L20 10 M4 15 L14 15 M4 20 L11 20"; clicked => { root.open-tracks(); root.ptab = "guide"; } }
                 if root.p-live : RoundButton { filled: root.p-fav; icon: "M12 20 L4.6 12.6 A4.4 4.4 0 0 1 12 6.4 A4.4 4.4 0 0 1 19.4 12.6 Z"; clicked => { root.toggle-fav(); } }
+                RoundButton { icon: "M2 16 A6 6 0 0 1 8 22 M2 12 A10 10 0 0 1 12 22 M2 8 L2 5 A2 2 0 0 1 4 3 L20 3 A2 2 0 0 1 22 5 L22 19 A2 2 0 0 1 20 21 L15 21"; clicked => { root.open-cast(); } }
                 RoundButton { icon: "M3 6 L21 6 L21 18 L3 18 Z M6.5 14 L10.5 14 M13 14 L17.5 14 M6.5 10 L8.5 10 M11 10 L17.5 10"; clicked => { root.open-tracks(); } }
             }
             // centre: back 10 s · play/pause · forward 10 s
@@ -1163,6 +1202,89 @@ export component AppWindow inherits Window {
                         Pill { y: 3px; text: "Box"; selected: root.st-box; clicked => { root.set-style("box", 1); } }
                     }
                 }
+            }
+        }
+    }
+
+
+    // ------------------------------------------------------------------ casting: mini bar, remote, TV picker
+    if root.cast-on && root.c-title != "" && (root.screen == "main" || root.screen == "details") : Rectangle {
+        x: root.left-inset + 16px; width: parent.width - root.left-inset - root.right-inset - 32px;
+        y: root.bottom-edge - 76px; height: 64px; border-radius: 16px;
+        background: #1c222ef2; border-width: 1px; border-color: #ffffff22;
+        TouchArea { clicked => { root.cast-return = root.screen; root.screen = "cast"; } }
+        HorizontalLayout {
+            padding-left: 18px; padding-right: 10px; spacing: 14px;
+            Path { y: 20px; width: 24px; height: 24px; viewbox-width: 24; viewbox-height: 24; stroke: white; stroke-width: 2px; fill: transparent; commands: "M2 16 A6 6 0 0 1 8 22 M2 12 A10 10 0 0 1 12 22 M2 8 L2 5 A2 2 0 0 1 4 3 L20 3 A2 2 0 0 1 22 5 L22 19 A2 2 0 0 1 20 21 L15 21"; }
+            VerticalLayout { alignment: center;
+                Text { text: root.c-title; color: white; font-size: 15px; font-weight: 700; overflow: elide; }
+                Text { text: "On " + root.cast-tv + (root.c-sub != "" ? "  ·  " + root.c-sub : ""); color: #aab2c0; font-size: 12px; overflow: elide; }
+            }
+            RoundButton { y: 8px; size: 48px; filled: true; icon: root.c-state == "paused" ? "M8 5 L19 12 L8 19 Z" : "M6.5 5 L10 5 L10 19 L6.5 19 Z M14 5 L17.5 5 L17.5 19 L14 19 Z"; clicked => { root.cast-cmd("toggle", 0); } }
+        }
+        Rectangle { x: 16px; y: parent.height - 3px; height: 3px; width: root.c-dur > 0 ? (parent.width - 32px) * min(1, root.c-pos / root.c-dur) : 0; background: white; border-radius: 1.5px; }
+    }
+
+    if root.screen == "cast" : Rectangle {
+        background: @radial-gradient(circle, #1b2130 0%, #0b0e14 100%);
+        TouchArea { }
+        RoundButton { x: root.left-inset + 16px; y: root.top-inset + 12px; icon: "M15 5 L8 12 L15 19"; clicked => { root.screen = root.cast-return; } }
+        VerticalLayout {
+            alignment: center; spacing: 18px;
+            padding-left: root.left-inset + 60px; padding-right: root.right-inset + 60px;
+            HorizontalLayout { alignment: center; spacing: 10px;
+                Path { width: 22px; height: 22px; viewbox-width: 24; viewbox-height: 24; stroke: #aab2c0; stroke-width: 2px; fill: transparent; commands: "M2 16 A6 6 0 0 1 8 22 M2 12 A10 10 0 0 1 12 22 M2 8 L2 5 A2 2 0 0 1 4 3 L20 3 A2 2 0 0 1 22 5 L22 19 A2 2 0 0 1 20 21 L15 21"; }
+                Text { text: root.cast-busy != "" ? root.cast-busy : "Playing on " + root.cast-tv; color: #aab2c0; font-size: 14px; vertical-alignment: center; }
+            }
+            Text { text: root.c-title != "" ? root.c-title : "Nothing playing on the TV"; color: white; font-size: 26px; font-weight: 800; horizontal-alignment: center; overflow: elide; }
+            if root.c-sub != "" : Text { text: root.c-sub; color: #c9cfda; font-size: 14px; horizontal-alignment: center; overflow: elide; }
+            if root.c-state == "loading" : Text { text: "Loading on the TV…"; color: #aab2c0; font-size: 13px; horizontal-alignment: center; }
+            if root.cast-msg != "" : Text { text: root.cast-msg; color: #ff9b9b; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
+            HorizontalLayout { alignment: center; spacing: 36px; height: 76px;
+                if !root.c-live : RoundButton { y: 8px; size: 60px; icon: "M12 4 A8 8 0 1 1 4.5 9.5 M12 4 L8.5 1 M12 4 L8.5 7"; label: "10"; clicked => { root.cast-cmd("seekby", -10); } }
+                RoundButton { size: 76px; filled: true; icon: root.c-state == "paused" ? "M8 5 L19 12 L8 19 Z" : "M6.5 5 L10 5 L10 19 L6.5 19 Z M14 5 L17.5 5 L17.5 19 L14 19 Z"; clicked => { root.cast-cmd("toggle", 0); } }
+                if !root.c-live : RoundButton { y: 8px; size: 60px; icon: "M12 4 A8 8 0 1 0 19.5 9.5 M12 4 L15.5 1 M12 4 L15.5 7"; label: "10"; clicked => { root.cast-cmd("seekby", 10); } }
+            }
+            if !root.c-live && root.c-dur > 0 : HorizontalLayout { spacing: 12px; height: 32px;
+                Text { text: root.fmt(root.c-pos); color: #c9cfda; font-size: 12px; vertical-alignment: center; }
+                Slider { minimum: 0; maximum: root.c-dur; value: root.c-pos; released(v) => { root.cast-cmd("seek", v); } }
+                Text { text: root.fmt(root.c-dur); color: #c9cfda; font-size: 12px; vertical-alignment: center; }
+            }
+            HorizontalLayout { alignment: center; spacing: 12px;
+                PillButton { label: "Stop on TV"; primary: false; clicked => { root.cast-cmd("stop", 0); } }
+                PillButton { label: "Disconnect"; primary: false; clicked => { root.cast-disconnect(); root.screen = root.cast-return; } }
+            }
+        }
+    }
+
+    if root.cast-sheet : Rectangle {
+        background: #000000b8;
+        TouchArea { clicked => { root.cast-sheet = false; } }
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: max(root.top-inset + 12px, (root.bottom-edge - self.height) / 2);
+            width: min(520px, parent.width - 48px); height: min(root.bottom-edge - root.top-inset - 24px, 420px);
+            border-radius: 20px; background: #161b25; border-width: 1px; border-color: #ffffff1c;
+            TouchArea { }
+            VerticalLayout {
+                padding: 22px; spacing: 12px;
+                Text { text: root.cast-on ? "Connected to " + root.cast-tv : "Play on a TV"; color: white; font-size: 20px; font-weight: 800; }
+                Text { text: root.cast-busy != "" ? root.cast-busy : root.cast-searching ? "Looking for Samsung TVs on this Wi-Fi…" : root.cast-tvs.length == 0 ? "No TV found. Is it on, on the same Wi-Fi, with Lumen installed?" : "Pick a TV:"; color: #aab2c0; font-size: 13px; wrap: word-wrap; }
+                for tv[i] in root.cast-tvs : Rectangle {
+                    height: 52px; border-radius: 12px; background: tva.pressed ? #ffffff24 : #ffffff0f;
+                    HorizontalLayout { padding-left: 14px; spacing: 12px;
+                        Path { y: 15px; width: 22px; height: 22px; viewbox-width: 24; viewbox-height: 24; stroke: white; stroke-width: 2px; fill: transparent; commands: "M3 5 L21 5 L21 17 L3 17 Z M8 21 L16 21"; }
+                        Text { text: tv; color: white; font-size: 15px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                    }
+                    tva := TouchArea { clicked => { root.cast-pick(i); } }
+                }
+                if root.cast-msg != "" : Text { text: root.cast-msg; color: #ff9b9b; font-size: 13px; wrap: word-wrap; }
+                Rectangle { }
+                if !root.cast-on : PillButton { label: "Scan the TV's code"; icon: "cast"; primary: true; clicked => { root.cast-scan(); } }
+                HorizontalLayout { spacing: 10px; height: 44px;
+                    LineEdit { text <=> root.cast-ip; placeholder-text: "Or the TV's IP address, e.g. 192.168.1.40"; accepted(t) => { root.cast-ip-go(t); } }
+                    PillButton { y: 3px; label: "Connect"; primary: true; clicked => { root.cast-ip-go(root.cast-ip); } }
+                }
+                if root.cast-on : PillButton { label: "Disconnect"; primary: false; clicked => { root.cast-disconnect(); root.cast-sheet = false; } }
             }
         }
     }

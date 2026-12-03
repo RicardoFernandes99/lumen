@@ -66,7 +66,7 @@ fn decode(gray: &mut [u8], w: usize, h: usize) -> Option<String> {
         for g in img.detect_grids() {
             GRIDS.fetch_add(1, Ordering::Relaxed);
             match g.decode() {
-                Ok((_, s)) if s.starts_with("lumen://login") => return Some(s),
+                Ok((_, s)) if s.starts_with("lumen://login") || s.starts_with("lumen://tv") => return Some(s),
                 Ok((_, s)) => *LAST.lock().unwrap() = format!("not a Lumen code: {}", s.chars().take(40).collect::<String>()),
                 Err(e) => *LAST.lock().unwrap() = format!("decode error: {e:?}"),
             }

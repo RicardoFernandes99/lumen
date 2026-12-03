@@ -17,6 +17,7 @@ dirs = "7"
 regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 base64 = "0.22"
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 quick-xml = "0.37"
 qrcode = { version = "0.14", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }

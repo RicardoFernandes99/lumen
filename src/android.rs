@@ -7,6 +7,9 @@
 #[path = "config.rs"]
 #[allow(dead_code)]
 mod config;
+#[path = "cast.rs"]
+#[allow(dead_code)]
+mod cast;
 #[path = "library.rs"]
 #[allow(dead_code)]
 mod library;
@@ -33,7 +36,7 @@ mod subs;
 #[allow(dead_code)]
 mod xtream;
 
-use slint::{ComponentHandle, GraphicsAPI, Model, ModelRc, RenderingState, VecModel};
+use slint::{ComponentHandle, GraphicsAPI, Model, ModelRc, RenderingState, VecModel, SharedString};
 use std::cell::RefCell;
 use std::rc::Rc;
 use xtream::{Client, Item, Kind};
@@ -78,6 +81,16 @@ thread_local! {
     // home rows: what each card opens, its image key, and the model on screen
     static HOME: RefCell<Vec<HomeSec>> = const { RefCell::new(Vec::new()) };
     static SEARCH: RefCell<Vec<HomeSec>> = const { RefCell::new(Vec::new()) };
+    // casting to a TV: the link, TVs found, what the TV plays (for the history), the poll timer
+    static CAST: RefCell<Option<cast::Link>> = const { RefCell::new(None) };
+    static CAST_TVS: RefCell<Vec<cast::Tv>> = const { RefCell::new(Vec::new()) };
+    static CAST_ENTRY: RefCell<Option<library::Entry>> = const { RefCell::new(None) };
+    static CAST_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+    static CAST_SAVED: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    // "Play on TV" pressed before a TV was linked: play the details item once it is
+    static CAST_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // the QR scanner was opened to pair with a TV: the screen to go back to
+    static SCAN_BACK: RefCell<Option<String>> = const { RefCell::new(None) };
     static FEATURED: RefCell<Vec<(Item, xtream::VodInfo)>> = const { RefCell::new(Vec::new()) };
     static F_INDEX: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // series details: the episode "Continue" plays, and a series to start playing as soon as it loads
@@ -242,6 +255,18 @@ fn start_scan(ui: &AppWindow) {
                 return;
             }
             stop_scan();
+            ui.set_scan_tv(false);
+            if let Some(back) = SCAN_BACK.with(|b| b.borrow_mut().take()) {
+                ui.set_screen(back.into());
+                match tv_from_link(&link) {
+                    Some(tv) => cast_connect(&ui, tv),
+                    None => {
+                        ui.set_cast_sheet(true);
+                        ui.set_cast_msg("That's not the code on Lumen's TV sign-in screen.".into());
+                    }
+                }
+                return;
+            }
             ui.set_screen("login".into());
             if !sign_in_link(&ui, &link) {
                 ui.set_status("That QR code is not a Lumen account code".into());
@@ -298,6 +323,7 @@ fn android_main(app: slint::android::AndroidApp) {
         std::env::set_var("XDG_CACHE_HOME", &cache);
         std::env::set_var("XDG_DATA_HOME", dir.join("data"));
         std::env::set_var("TMPDIR", &cache);
+        std::env::set_var("FERRO_MPV_LOG", cache.join("mpv.log"));
         config::set_base_dir(dir);
     }
     unsafe {
@@ -1064,6 +1090,24 @@ fn play(ui: &AppWindow, item: &Item, title: &str, sub: &str) {
         }
     }
     let resume = if NO_RESUME.with(|n| n.replace(false)) { None } else { LIB.with(|l| l.borrow().resume_position(&entry.kind, &entry.id, &entry.series_id)) };
+    if CAST.with(|c| c.borrow().is_some()) {
+        // casting: the TV plays it, the phone becomes the remote
+        CUR_ITEM.with(|c| *c.borrow_mut() = Some(item.clone()));
+        cast_send(cast::Cmd::Play { url, title: title.to_string(), sub: sub.to_string(), start: resume.unwrap_or(0.0), live: item.kind == Kind::Live, id: entry.id.clone() });
+        CAST_ENTRY.with(|c| *c.borrow_mut() = Some(entry));
+        ui.set_c_title(title.into());
+        ui.set_c_sub(sub.into());
+        ui.set_c_live(item.kind == Kind::Live);
+        ui.set_c_pos(resume.unwrap_or(0.0) as f32);
+        ui.set_c_dur(0.0);
+        ui.set_c_state("loading".into());
+        ui.set_cast_msg("".into());
+        if ui.get_screen() != "cast" {
+            ui.set_cast_return(if ui.get_screen() == "player" { "main".into() } else { ui.get_screen() });
+        }
+        ui.set_screen("cast".into());
+        return;
+    }
     ui.set_p_fav(LIB.with(|l| l.borrow().is_fav(&entry.kind, &entry.id)));
     PLAYING.with(|p| *p.borrow_mut() = Some(entry));
     CUR_ITEM.with(|c| *c.borrow_mut() = Some(item.clone()));
@@ -1161,12 +1205,14 @@ fn play(ui: &AppWindow, item: &Item, title: &str, sub: &str) {
 }
 
 fn keep_awake(on: bool) {
+    // AndroidApp::set_window_flags takes a lock the Slint event loop holds while it runs our callbacks:
+    // called from play() it froze the app (ANR). From another thread it waits only until the event is done.
     use slint::android::android_activity::WindowManagerFlags as F;
-    APP.with(|a| {
-        if let Some(a) = a.borrow().as_ref() {
+    if let Some(a) = APP.with(|a| a.borrow().clone()) {
+        std::thread::spawn(move || {
             if on { a.set_window_flags(F::KEEP_SCREEN_ON, F::empty()) } else { a.set_window_flags(F::empty(), F::KEEP_SCREEN_ON) }
-        }
-    });
+        });
+    }
 }
 
 /// The next episode after the one playing (next in the season, else the first of the next season).
@@ -1523,6 +1569,53 @@ fn run() -> Result<(), slint::PlatformError> {
         }
     });
     let w = ui.as_weak();
+    ui.on_open_cast(move || open_cast(&w.unwrap()));
+    let w = ui.as_weak();
+    ui.on_cast_here(move || {
+        let ui = w.unwrap();
+        if ui.get_cast_on() {
+            cast_play_details(&ui);
+        } else {
+            CAST_PENDING.with(|p| p.set(true));
+            open_cast(&ui);
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_cast_pick(move |i| {
+        let ui = w.unwrap();
+        if let Some(tv) = CAST_TVS.with(|t| t.borrow().get(i.max(0) as usize).cloned()) {
+            cast_connect(&ui, tv);
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_cast_ip_go(move |ip| {
+        let ui = w.unwrap();
+        let ip = ip.trim().to_string();
+        if ip.is_empty() {
+            return;
+        }
+        ui.set_cast_busy("Checking the TV…".into());
+        ui.set_cast_msg("".into());
+        bg(&ui, move || cast::tv_name(&ip).map(|name| cast::Tv { name, ip }), |ui, tv| {
+            ui.set_cast_busy("".into());
+            match tv {
+                Some(tv) => cast_connect(ui, tv),
+                None => ui.set_cast_msg("No Samsung TV answered at that address.".into()),
+            }
+        });
+    });
+    ui.on_cast_cmd(move |c, v| {
+        let v = v as f64;
+        cast_send(match c.as_str() {
+            "seek" => cast::Cmd::Seek { t: v },
+            "seekby" => cast::Cmd::Seekby { d: v },
+            "stop" => cast::Cmd::Stop,
+            _ => cast::Cmd::Toggle,
+        });
+    });
+    let w = ui.as_weak();
+    ui.on_cast_disconnect(move || cast_drop(&w.unwrap(), ""));
+    let w = ui.as_weak();
     ui.on_play_next(move || {
         let ui = w.unwrap();
         if let Some((s, e)) = next_episode() {
@@ -1837,7 +1930,18 @@ fn run() -> Result<(), slint::PlatformError> {
     let w = ui.as_weak();
     ui.on_scan_cancel(move || {
         stop_scan();
-        w.unwrap().set_screen("login".into());
+        let back = SCAN_BACK.with(|b| b.borrow_mut().take()).unwrap_or_else(|| "login".into());
+        let ui = w.unwrap();
+        ui.set_scan_tv(false);
+        ui.set_screen(back.into());
+    });
+    let w = ui.as_weak();
+    ui.on_cast_scan(move || {
+        let ui = w.unwrap();
+        SCAN_BACK.with(|b| *b.borrow_mut() = Some(ui.get_screen().to_string()));
+        ui.set_scan_tv(true);
+        ui.set_cast_sheet(false);
+        ui.invoke_scan_qr();
     });
 
     // opened from a lumen://login link: sign in with the shared account
@@ -2295,5 +2399,193 @@ fn render_player_epg(ui: &AppWindow, it: &Item) {
             LIVE_EPG.with(|l| *l.borrow_mut() = (item.id.clone(), list));
             render_player_epg(ui, &item);
         });
+    }
+}
+
+// ---------------------------------------------------------------- casting to a Samsung TV
+
+fn cast_send(c: cast::Cmd) {
+    CAST.with(|l| {
+        if let Some(l) = l.borrow().as_ref() {
+            l.send(c);
+        }
+    });
+}
+
+/// The TV from the code on the TV app's sign-in screen: `lumen://tv?ip=…&name=…`.
+fn tv_from_link(link: &str) -> Option<cast::Tv> {
+    let q = link.strip_prefix("lumen://tv?")?;
+    let (mut ip, mut name) = (String::new(), String::from("Samsung TV"));
+    for kv in q.split('&') {
+        let (k, v) = kv.split_once('=')?;
+        let v = pct_decode(v);
+        match k {
+            "ip" => ip = v,
+            "name" if !v.is_empty() => name = v,
+            _ => {}
+        }
+    }
+    (!ip.is_empty()).then_some(cast::Tv { name, ip })
+}
+
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(x) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(x);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if b[i] == b'+' { b' ' } else { b[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// "Play on TV" on the details page: what its Play / Continue button would play, on the TV.
+fn cast_play_details(ui: &AppWindow) {
+    if ui.get_d_series() { ui.invoke_play_continue() } else { ui.invoke_play_movie() }
+}
+
+/// The cast sheet: look for TVs (unless already linked).
+fn open_cast(ui: &AppWindow) {
+    ui.set_cast_sheet(true);
+    ui.set_cast_msg("".into());
+    if ui.get_cast_on() || ui.get_cast_searching() {
+        return;
+    }
+    ui.set_cast_searching(true);
+    bg(ui, || cast::discover(std::time::Duration::from_secs(3)), |ui, tvs| {
+        ui.set_cast_searching(false);
+        let names: Vec<SharedString> = tvs.iter().map(|t| SharedString::from(t.name.as_str())).collect();
+        CAST_TVS.with(|t| *t.borrow_mut() = tvs);
+        ui.set_cast_tvs(ModelRc::from(Rc::new(VecModel::from(names))));
+    });
+}
+
+fn cast_connect(ui: &AppWindow, tv: cast::Tv) {
+    cast_drop(ui, "");
+    log(&format!("cast: connecting to {}", tv.name));
+    ui.set_cast_tv(tv.name.clone().into());
+    ui.set_cast_busy("Opening Lumen on the TV…".into());
+    let link = cast::Link::open(tv, "Lumen on Android");
+    CAST.with(|c| *c.borrow_mut() = Some(link));
+    let t = slint::Timer::default();
+    let w = ui.as_weak();
+    t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), move || {
+        let Some(ui) = w.upgrade() else { return };
+        cast_poll(&ui);
+    });
+    CAST_TIMER.with(|c| *c.borrow_mut() = Some(t));
+}
+
+/// Unlink (the link thread ends when its sender goes); `why` is shown when it was not asked for.
+fn cast_drop(ui: &AppWindow, why: &str) {
+    cast_save(true);
+    CAST.with(|c| c.borrow_mut().take());
+    CAST_TIMER.with(|c| c.borrow_mut().take());
+    CAST_ENTRY.with(|c| c.borrow_mut().take());
+    ui.set_cast_on(false);
+    ui.set_cast_busy("".into());
+    ui.set_cast_msg(why.into());
+    ui.set_c_title("".into());
+    ui.set_c_state("".into());
+}
+
+/// What the TV has played goes into the history like local playback.
+fn cast_save(to_disk: bool) {
+    let Some(e) = CAST_ENTRY.with(|c| c.borrow().clone()) else { return };
+    if e.position < 5.0 || e.kind == "live" {
+        return;
+    }
+    LIB.with(|l| {
+        let mut l = l.borrow_mut();
+        l.record(e);
+        if to_disk {
+            l.save();
+        }
+    });
+}
+
+fn cast_poll(ui: &AppWindow) {
+    let evs: Vec<cast::Event> = CAST.with(|c| c.borrow().as_ref().map(|l| l.events.try_iter().collect()).unwrap_or_default());
+    for ev in evs {
+        match ev {
+            cast::Event::Connecting(m) => ui.set_cast_busy(m.into()),
+            cast::Event::Connected => {
+                log("cast: connected");
+                ui.set_cast_on(true);
+                ui.set_cast_busy("".into());
+                ui.set_cast_sheet(false);
+                // the TV signs in with this phone's account (first start, or a different account)
+                if let Some(a) = config::Config::load().account {
+                    cast_send(cast::Cmd::Login { server: a.server, username: a.username, password: a.password });
+                }
+                if CAST_PENDING.with(|p| p.replace(false)) && ui.get_screen() == "details" {
+                    cast_play_details(ui);
+                    continue;
+                }
+                // something playing here moves to the TV, from where it is
+                if ui.get_screen() == "player" {
+                    let pos = MPV.with(|m| m.borrow().as_ref().and_then(|m| m.get_f64("time-pos"))).unwrap_or(0.0);
+                    let item = CUR_ITEM.with(|c| c.borrow().clone());
+                    let (title, sub) = (ui.get_playing().to_string(), ui.get_playing_sub().to_string());
+                    ui.invoke_stop();
+                    if let Some(item) = item {
+                        if item.kind != Kind::Live && pos > 5.0 {
+                            let mut e = library::Entry::from_item(&item);
+                            e.position = pos;
+                            LIB.with(|l| l.borrow_mut().record(e));
+                        }
+                        let back = PLAYER_BACK.with(|b| b.borrow().clone());
+                        play(ui, &item, &title, &sub);
+                        ui.set_cast_return(if back.is_empty() || back == "player" { "main".into() } else { back.into() });
+                    }
+                }
+            }
+            cast::Event::State(s) => {
+                ui.set_c_state(s.state.clone().into());
+                if !s.title.is_empty() {
+                    ui.set_c_title(s.title.clone().into());
+                    ui.set_c_sub(s.sub.clone().into());
+                    ui.set_c_live(s.live);
+                }
+                ui.set_c_pos(s.pos as f32);
+                ui.set_c_dur(s.dur as f32);
+                ui.set_cast_msg(if s.state == "error" { "The TV couldn't play this.".into() } else { SharedString::new() });
+                CAST_ENTRY.with(|c| {
+                    if let Some(e) = c.borrow_mut().as_mut() {
+                        if s.pos > 0.0 {
+                            e.position = s.pos;
+                        }
+                        if s.dur > 0.0 {
+                            e.duration = s.dur;
+                        }
+                    }
+                });
+                let now = chrono::Utc::now().timestamp();
+                if s.state == "idle" || s.state == "ended" {
+                    cast_save(true);
+                    CAST_ENTRY.with(|c| c.borrow_mut().take());
+                    ui.set_c_title("".into());
+                    build_home(ui);
+                } else if now - CAST_SAVED.with(|c| c.get()) > 30 {
+                    CAST_SAVED.with(|c| c.set(now));
+                    cast_save(true);
+                }
+            }
+            cast::Event::Lost(m) => {
+                log(&format!("cast: {m}"));
+                let sheet = ui.get_cast_sheet();
+                cast_drop(ui, &m);
+                if !sheet && ui.get_screen() == "cast" {
+                    ui.set_cast_sheet(true);
+                }
+            }
+        }
     }
 }
