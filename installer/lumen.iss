@@ -7,7 +7,7 @@
 ; Settings, watch history and caches live in %APPDATA% / %LOCALAPPDATA%\lumen and are kept on uninstall.
 
 #define AppName "Lumen"
-#define AppVersion "0.1.6"
+#define AppVersion "0.1.7"
 #define AppExe "lumen.exe"
 
 [Setup]
