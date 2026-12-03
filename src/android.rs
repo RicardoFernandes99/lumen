@@ -323,7 +323,6 @@ fn android_main(app: slint::android::AndroidApp) {
         std::env::set_var("XDG_CACHE_HOME", &cache);
         std::env::set_var("XDG_DATA_HOME", dir.join("data"));
         std::env::set_var("TMPDIR", &cache);
-        std::env::set_var("FERRO_MPV_LOG", cache.join("mpv.log"));
         config::set_base_dir(dir);
     }
     unsafe {
@@ -1593,23 +1592,6 @@ fn run() -> Result<(), slint::PlatformError> {
         if let Some(tv) = CAST_TVS.with(|t| t.borrow().get(i.max(0) as usize).cloned()) {
             cast_connect(&ui, tv);
         }
-    });
-    let w = ui.as_weak();
-    ui.on_cast_ip_go(move |ip| {
-        let ui = w.unwrap();
-        let ip = ip.trim().to_string();
-        if ip.is_empty() {
-            return;
-        }
-        ui.set_cast_busy("Checking the TV…".into());
-        ui.set_cast_msg("".into());
-        bg(&ui, move || cast::tv_name(&ip).map(|name| cast::Tv { name, ip }), |ui, tv| {
-            ui.set_cast_busy("".into());
-            match tv {
-                Some(tv) => cast_connect(ui, tv),
-                None => ui.set_cast_msg("No Samsung TV answered at that address.".into()),
-            }
-        });
     });
     ui.on_cast_cmd(move |c, v| {
         let v = v as f64;

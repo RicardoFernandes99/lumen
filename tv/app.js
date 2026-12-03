@@ -61,7 +61,7 @@
     if (settings.autoplay === undefined) settings.autoplay = true;
     if (!settings.start) settings.start = "home";
     if (!settings.step) settings.step = 10;
-    var VERSION = "0.2.0";
+    var VERSION = "0.2.1";
     var cat = { live: null, movies: null, series: null, liveCats: [], movieCats: [], seriesCats: [] };
 
     function api(extra, ok, fail) {
@@ -458,7 +458,6 @@
         { id: "general", t: "General", c: "#4f7fe0", d: "Start page and what the lists show", icon: "M 2 10 L 12 2 L 22 10 M 5 8 L 5 22 L 19 22 L 19 8" },
         { id: "player", t: "Player", c: "#d0507f", d: "Playback and episodes", icon: "M 6 3 L 20 12 L 6 21 Z" },
         { id: "account", t: "Account", c: "#7a5bd0", d: "Your IPTV provider", icon: "M 12 3 A 4.5 4.5 0 1 0 12 12 A 4.5 4.5 0 1 0 12 3 M 3 22 Q 12 12 21 22" },
-        { id: "cast", t: "Casting", c: "#2a9d8f", d: "Your phone as a remote", icon: "M2 16 A6 6 0 0 1 8 22 M2 12 A10 10 0 0 1 12 22 M2 8 L2 5 A2 2 0 0 1 4 3 L20 3 A2 2 0 0 1 22 5 L22 19 A2 2 0 0 1 20 21 L15 21" },
         { id: "data", t: "Data & about", c: "#6b7280", d: "What this TV keeps, and the version", icon: "M 12 2 A 10 10 0 1 0 12 22 A 10 10 0 1 0 12 2 M 12 10 L 12 17 M 12 6.5 L 12 7.5" }
     ];
     var setSec = "general";
@@ -484,9 +483,6 @@
                 setRow("Subscription", '<span id="acc-info">Checking…</span>', "") +
                 setRow("Catalogue", (cat.live || []).length.toLocaleString() + " channels  ·  " + (cat.movies || []).length.toLocaleString() + " movies  ·  " + (cat.series || []).length.toLocaleString() + " series", '<div class="f sbtn" id="s-reload">Reload</div>', true)) +
             group("THIS TV", setRow("Sign out", "Forget the account on this TV (sign in again with your phone)", '<div class="f sbtn danger" id="s-out">Sign out</div>', true));
-        if (id === "cast") return group("THIS TV", setRow(model, "Address on your Wi-Fi: " + esc(ip || "unknown"), "", true)) +
-            group("FROM YOUR PHONE", setRow("Play on TV", "Open a movie or series in Lumen on your phone and press Play on TV. The phone becomes the remote.", "") +
-                setRow("Sign in a TV", "Lumen on your phone → Settings → Sign in a TV, then scan the code on this TV's sign-in screen.", "", true));
         return group("ON THIS TV", setRow("Continue watching", continueList().length + " in progress", '<div class="f sbtn" id="s-clear">Clear</div>') +
                 setRow("My list", favs.length + " saved", '<div class="f sbtn" id="s-clearfav">Clear</div>', true)) +
             group("ABOUT", setRow("Lumen for Samsung TV", "Version " + VERSION + (tizenV ? "  ·  Tizen " + esc(tizenV) : ""), "", true));
@@ -592,12 +588,22 @@
                     '<div class="t">' + (e.episode_num || i + 1) + ". " + esc(clean(e.title)) + '</div><div class="s">' + esc(info.duration || "") + "</div>" + (pos > 0 && d > 0 ? '<div class="pb"><i style="width:' + Math.round(100 * pos / d) + '%"></i></div>' : "") + "</div>";
             }).join("") + "</div></div>";
         }
+        // "More like this" (movies; series have their episodes there): the same category, best rated first
+        var more = "";
+        if (!isSeries && cat.movies) {
+            more = row("More like this", cat.movies.filter(function (x) { return x.cat === it.cat && x.id !== it.id; })
+                .sort(function (a, b) { return (b.rating - a.rating) || (b.added - a.added); }).slice(0, 20)
+                .map(function (x) { return card(x, "movie"); }).join(""));
+        }
+        var poster = it.icon || inf.movie_image || inf.cover;
+        var people = (inf.director ? '<div class="d-people">Director: ' + esc(inf.director) + "</div>" : "") + (inf.cast || inf.actors ? '<div class="d-people">Cast: ' + esc(inf.cast || inf.actors) + "</div>" : "");
         $("details").innerHTML = (bg ? '<img class="d-bg" src="' + esc(bg) + '">' : "") + '<div class="d-shade"></div>' +
-            '<div class="d-body"><div class="chips"><span class="chip">' + (isSeries ? "SERIES" : "MOVIE") + "</span>" + (+(inf.rating || it.rating) > 0 ? '<span class="chip rate">★ ' + (+(inf.rating || it.rating)).toFixed(1) + "</span>" : "") +
+            (poster ? '<img class="d-poster" src="' + esc(poster) + '" onerror="this.style.display='none'">' : "") +
+            '<div class="d-body' + (poster ? " with-poster" : "") + '"><div class="chips"><span class="chip">' + (isSeries ? "SERIES" : "MOVIE") + "</span>" + (+(inf.rating || it.rating) > 0 ? '<span class="chip rate">★ ' + (+(inf.rating || it.rating)).toFixed(1) + "</span>" : "") +
             '<span class="meta">' + esc(meta.filter(function (x) { return x.charAt(0) !== "★"; }).join("  ·  ")) + "</span></div>" +
             '<div class="d-title">' + esc(clean(it.name)) + "</div>" +
             '<div class="d-plot">' + esc(inf.plot || inf.description || it.plot || (det.info ? "" : "Loading…")) + "</div>" +
-            '<div class="d-btns">' + btns + "</div>" + seasons + "</div>" + eps;
+            people + '<div class="d-btns">' + btns + "</div>" + seasons + "</div>" + eps + (more ? '<div class="d-more">' + more + "</div>" : "");
         var prevSel = keepFocus && focused && focused.getAttribute && (focused.getAttribute("data-act") || focused.getAttribute("data-season"));
         setScreen("details");
         var target = null;

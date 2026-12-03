@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cast;
 mod config;
 mod home;
 mod images;
@@ -137,6 +138,15 @@ struct SeriesView {
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
     static UI: RefCell<Option<slint::Weak<AppWindow>>> = const { RefCell::new(None) };
+    // casting to the Lumen app on a Samsung TV (src/cast.rs)
+    static CAST: RefCell<Option<cast::Link>> = const { RefCell::new(None) };
+    static CAST_TVS: RefCell<Vec<cast::Tv>> = const { RefCell::new(Vec::new()) };
+    static CAST_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+    /// what the TV plays, for the history
+    static CAST_ENTRY: RefCell<Option<Entry>> = const { RefCell::new(None) };
+    static CAST_SAVED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// "Play on TV" was pressed before linking: play the details item once linked
+    static CAST_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -687,6 +697,27 @@ fn play_with_ctx(ui: &AppWindow, item: Item, ctx: Option<SeriesCtx>) {
         ),
         _ => (item.name.clone(), String::new()),
     };
+    // linked to a TV: it plays there, this window is the remote
+    if CAST.with(|c| c.borrow().is_some()) {
+        let mut e = Entry::from_item(&item);
+        if let Some(c) = &ctx {
+            e.series_id = c.id.clone();
+            e.series_name = c.name.clone();
+            e.series_image = c.image.clone();
+        }
+        let start = with(|s| s.resume_at);
+        e.position = start;
+        cast_send(cast::Cmd::Play { url, title: title.clone(), sub: sub.clone(), start, live: item.kind == Kind::Live, id: item.id.clone() });
+        CAST_ENTRY.with(|c| *c.borrow_mut() = Some(e));
+        with(|s| s.ctx = ctx.clone());
+        ui.set_c_title(title.into());
+        ui.set_c_sub(sub.into());
+        ui.set_c_live(item.kind == Kind::Live);
+        ui.set_c_state("loading".into());
+        ui.set_c_pos(0.0);
+        ui.set_c_dur(0.0);
+        return;
+    }
     let has_next = ctx.as_ref().map(|c| next_episode_of(c, &item).is_some()).unwrap_or(false);
     let over = match (&series_name, item.kind) {
         (Some(_), Kind::Episode) => format!("SEASON {}  ·  EPISODE {}", item.season, item.episode),
@@ -697,6 +728,136 @@ fn play_with_ctx(ui: &AppWindow, item: Item, ctx: Option<SeriesCtx>) {
     ui.set_now_over(over.into());
     ui.set_has_next(has_next);
     ui.set_ended(false);
+}
+
+// ---------------- casting to the TV
+
+fn cast_send(c: cast::Cmd) {
+    CAST.with(|l| {
+        if let Some(l) = l.borrow().as_ref() {
+            l.send(c);
+        }
+    });
+}
+
+/// The cast dialog: look for TVs (unless already linked).
+fn open_cast(ui: &AppWindow) {
+    ui.set_cast_open(true);
+    ui.set_cast_msg("".into());
+    if ui.get_cast_on() || ui.get_cast_searching() {
+        return;
+    }
+    ui.set_cast_searching(true);
+    bg(ui, || cast::discover(Duration::from_secs(3)), |ui, tvs| {
+        ui.set_cast_searching(false);
+        let names: Vec<SharedString> = tvs.iter().map(|t| SharedString::from(t.name.as_str())).collect();
+        CAST_TVS.with(|t| *t.borrow_mut() = tvs);
+        ui.set_cast_tvs(model(names));
+    });
+}
+
+fn cast_connect(ui: &AppWindow, tv: cast::Tv) {
+    cast_drop(ui, "");
+    ui.set_cast_tv(tv.name.clone().into());
+    ui.set_cast_busy("Opening Lumen on the TV…".into());
+    let pc = std::env::var("COMPUTERNAME").map(|n| format!("Lumen on {n}")).unwrap_or_else(|_| "Lumen on PC".into());
+    CAST.with(|c| *c.borrow_mut() = Some(cast::Link::open(tv, &pc)));
+    let t = slint::Timer::default();
+    let w = ui.as_weak();
+    t.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
+        if let Some(ui) = w.upgrade() {
+            cast_poll(&ui);
+        }
+    });
+    CAST_TIMER.with(|c| *c.borrow_mut() = Some(t));
+}
+
+/// Unlink; `why` is shown in the dialog when it was not asked for.
+fn cast_drop(ui: &AppWindow, why: &str) {
+    cast_save(true);
+    CAST.with(|c| c.borrow_mut().take());
+    CAST_TIMER.with(|c| c.borrow_mut().take());
+    CAST_ENTRY.with(|c| c.borrow_mut().take());
+    ui.set_cast_on(false);
+    ui.set_cast_busy("".into());
+    ui.set_cast_msg(why.into());
+    ui.set_c_title("".into());
+    ui.set_c_state("".into());
+}
+
+/// What the TV has played goes into the history like local playback.
+fn cast_save(to_disk: bool) {
+    let Some(e) = CAST_ENTRY.with(|c| c.borrow().clone()) else { return };
+    if e.position < 5.0 || e.kind == "live" {
+        return;
+    }
+    with(|s| {
+        s.lib.record(e);
+        if to_disk {
+            s.lib.save();
+        }
+    });
+}
+
+fn cast_poll(ui: &AppWindow) {
+    let evs: Vec<cast::Event> = CAST.with(|c| c.borrow().as_ref().map(|l| l.events.try_iter().collect()).unwrap_or_default());
+    for ev in evs {
+        match ev {
+            cast::Event::Connecting(m) => ui.set_cast_busy(m.into()),
+            cast::Event::Connected => {
+                ui.set_cast_on(true);
+                ui.set_cast_busy("".into());
+                ui.set_cast_open(false);
+                // the TV signs in with this account (first start, or a different account)
+                if let Some(a) = Config::load().account {
+                    cast_send(cast::Cmd::Login { server: a.server, username: a.username, password: a.password });
+                }
+                if CAST_PENDING.with(|p| p.replace(false)) && ui.get_screen() == "details" {
+                    ui.invoke_details_play(false);
+                    continue;
+                }
+                // something playing here moves to the TV, from where it is
+                let playing = with(|s| s.playing.clone().filter(|i| !i.ext.is_empty()).map(|i| (i, s.ctx.clone())));
+                if ui.get_screen() == "player" {
+                    if let Some((item, ctx)) = playing {
+                        stop_playback(ui); // saves the position, so the TV resumes from it
+                        play_with_ctx(ui, item, ctx);
+                    }
+                }
+            }
+            cast::Event::State(st) => {
+                ui.set_c_state(st.state.clone().into());
+                if !st.title.is_empty() {
+                    ui.set_c_title(st.title.clone().into());
+                    ui.set_c_sub(st.sub.clone().into());
+                    ui.set_c_live(st.live);
+                }
+                ui.set_c_pos(st.pos as f32);
+                ui.set_c_dur(st.dur as f32);
+                ui.set_c_pos_text(fmt_time(st.pos).into());
+                ui.set_c_dur_text(fmt_time(st.dur).into());
+                ui.set_cast_msg(if st.state == "error" { "The TV couldn't play this.".into() } else { SharedString::new() });
+                CAST_ENTRY.with(|c| {
+                    if let Some(e) = c.borrow_mut().as_mut() {
+                        if st.pos > 0.0 { e.position = st.pos; }
+                        if st.dur > 0.0 { e.duration = st.dur; }
+                    }
+                });
+                if st.state == "idle" || st.state == "ended" {
+                    cast_save(true);
+                    CAST_ENTRY.with(|c| c.borrow_mut().take());
+                    ui.set_c_title("".into());
+                } else if CAST_SAVED.with(|c| c.get()).is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+                    CAST_SAVED.with(|c| c.set(Some(Instant::now())));
+                    cast_save(true);
+                }
+            }
+            cast::Event::Lost(m) => {
+                cast_drop(ui, &m);
+                ui.set_cast_open(true);
+            }
+        }
+    }
 }
 
 fn next_episode_of(ctx: &SeriesCtx, cur: &Item) -> Option<Item> {
@@ -1192,6 +1353,7 @@ fn set_section(ui: &AppWindow, sec: i32, rows: Vec<ItemData>, urls: Vec<String>)
         8 => ui.set_search_series(mr),
         9 => ui.set_search_live(mr),
         10 => ui.set_fav_channels(mr),
+        11 => ui.set_details_more(mr),
         _ => {}
     }
     with(|s| {
@@ -1458,6 +1620,11 @@ fn open_details(ui: &AppWindow, item: Item) {
     ui.set_details_loading(true);
     ui.set_screen("details".into());
     render_details(ui);
+    // "More like this": the same category, best rated first
+    let more = with(|s| s.catalog.as_ref().map(|c| home::similar(if item.kind == Kind::Series { &c.series } else { &c.movies }, &item, 20))).unwrap_or_default();
+    let (rows, urls): (Vec<ItemData>, Vec<String>) = with(|s| more.iter().map(|it| item_card(it, &s.lib)).unzip());
+    set_section(ui, 11, rows, urls);
+    with(|s| s.home_items.insert(11, more));
     let Some(client) = with(|s| s.client.clone()) else { return };
     let id = item.id.clone();
     if item.kind == Kind::Series {
@@ -2422,6 +2589,24 @@ thread_local! {
 
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
+    // dev: `lumen --cast-test [ip]` finds TVs, links to the first (or ip) and prints what happens
+    if args.get(1).map(|a| a == "--cast-test").unwrap_or(false) {
+        let tvs = cast::discover(Duration::from_secs(3));
+        println!("found: {tvs:?}");
+        let tv = match args.get(2) {
+            Some(ip) => cast::Tv { name: cast::tv_name(ip).unwrap_or_default(), ip: ip.clone() },
+            None => match tvs.into_iter().next() { Some(t) => t, None => return Ok(()) },
+        };
+        let link = cast::Link::open(tv, "Lumen cast test");
+        let end = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < end {
+            if let Ok(e) = link.events.recv_timeout(Duration::from_millis(500)) {
+                println!("{e:?}");
+                if matches!(e, cast::Event::Lost(_)) { break; }
+            }
+        }
+        return Ok(());
+    }
     if args.get(1).map(|a| a == "--sub-test").unwrap_or(false) {
         sub_test(&args[2..]);
         return Ok(());
@@ -2932,6 +3117,39 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_sub_delay_text(format!("{dl:+.1} s").into());
             }
         });
+    }
+
+    // ---- casting to the TV
+    {
+        let w = ui.as_weak();
+        ui.on_open_cast(move || open_cast(&w.unwrap()));
+        let w = ui.as_weak();
+        ui.on_cast_here(move || {
+            let ui = w.unwrap();
+            if ui.get_cast_on() {
+                ui.invoke_details_play(false);
+            } else {
+                CAST_PENDING.with(|p| p.set(true));
+                open_cast(&ui);
+            }
+        });
+        let w = ui.as_weak();
+        ui.on_cast_pick(move |i| {
+            let ui = w.unwrap();
+            if let Some(tv) = CAST_TVS.with(|t| t.borrow().get(i.max(0) as usize).cloned()) {
+                cast_connect(&ui, tv);
+            }
+        });
+        ui.on_cast_cmd(move |c, v| {
+            cast_send(match c.as_str() {
+                "toggle" => cast::Cmd::Toggle,
+                "seekby" => cast::Cmd::Seekby { d: v as f64 },
+                "seek" => cast::Cmd::Seek { t: v as f64 },
+                _ => cast::Cmd::Stop,
+            });
+        });
+        let w = ui.as_weak();
+        ui.on_cast_disconnect(move || cast_drop(&w.unwrap(), ""));
     }
 
     let timer = slint::Timer::default();

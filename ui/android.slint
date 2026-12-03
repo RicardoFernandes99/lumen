@@ -419,7 +419,6 @@ export component AppWindow inherits Window {
     in property <[string]> cast-tvs;     // TVs found
     in property <bool> cast-searching;
     in property <string> cast-msg;
-    in-out property <string> cast-ip;
     in property <string> c-state;        // idle | loading | playing | paused | ended | error
     in property <string> c-title;
     in property <string> c-sub;
@@ -431,7 +430,6 @@ export component AppWindow inherits Window {
     callback cast-here();
     callback cast-scan();
     callback cast-pick(int);
-    callback cast-ip-go(string);
     callback cast-cmd(string, float);    // toggle | seek | seekby | stop
     callback cast-disconnect();
     property <bool> controls: true;
@@ -923,8 +921,9 @@ export component AppWindow inherits Window {
 
     // ------------------------------------------------------------------ details (movie / series)
     if root.screen == "details" : Rectangle {
-        Image { width: parent.width; height: parent.height; source: root.d-backdrop; image-fit: cover; opacity: 0.35; }
-        Rectangle { background: @linear-gradient(90deg, #0b0e14 35%, #0b0e14c0 70%, #0b0e1480 100%); }
+        Image { width: parent.width; height: parent.height; source: root.d-backdrop; image-fit: cover; opacity: 0.7; }
+        Rectangle { background: @linear-gradient(90deg, #0b0e14f0 0%, #0b0e14c8 45%, #0b0e1440 100%); }
+        Rectangle { background: @linear-gradient(0deg, #0b0e14 0%, #0b0e1400 45%); }
         Rectangle {
             x: root.left-inset + 24px; y: root.top-inset + 72px; width: 170px; height: 255px; border-radius: 12px; background: #ffffff10;
             Image { width: parent.width; height: parent.height; source: root.d-poster; image-fit: cover; }
@@ -1268,22 +1267,17 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 padding: 22px; spacing: 12px;
                 Text { text: root.cast-on ? "Connected to " + root.cast-tv : "Play on a TV"; color: white; font-size: 20px; font-weight: 800; }
-                Text { text: root.cast-busy != "" ? root.cast-busy : root.cast-searching ? "Looking for Samsung TVs on this Wi-Fi…" : root.cast-tvs.length == 0 ? "No TV found. Is it on, on the same Wi-Fi, with Lumen installed?" : "Pick a TV:"; color: #aab2c0; font-size: 13px; wrap: word-wrap; }
+                if root.cast-busy != "" || root.cast-searching || root.cast-tvs.length == 0 : Text { text: root.cast-busy != "" ? root.cast-busy : root.cast-searching ? "Looking for TVs…" : "No TV found"; color: #aab2c0; font-size: 14px; }
                 for tv[i] in root.cast-tvs : Rectangle {
                     height: 52px; border-radius: 12px; background: tva.pressed ? #ffffff24 : #ffffff0f;
                     HorizontalLayout { padding-left: 14px; spacing: 12px;
                         Path { y: 15px; width: 22px; height: 22px; viewbox-width: 24; viewbox-height: 24; stroke: white; stroke-width: 2px; fill: transparent; commands: "M3 5 L21 5 L21 17 L3 17 Z M8 21 L16 21"; }
                         Text { text: tv; color: white; font-size: 15px; font-weight: 600; vertical-alignment: center; overflow: elide; }
                     }
-                    tva := TouchArea { clicked => { root.cast-pick(i); } }
+                    tva := TouchArea { clicked => { if !root.cast-on { root.cast-pick(i); } } }
                 }
                 if root.cast-msg != "" : Text { text: root.cast-msg; color: #ff9b9b; font-size: 13px; wrap: word-wrap; }
                 Rectangle { }
-                if !root.cast-on : PillButton { label: "Scan the TV's code"; icon: "cast"; primary: true; clicked => { root.cast-scan(); } }
-                HorizontalLayout { spacing: 10px; height: 44px;
-                    LineEdit { text <=> root.cast-ip; placeholder-text: "Or the TV's IP address, e.g. 192.168.1.40"; accepted(t) => { root.cast-ip-go(t); } }
-                    PillButton { y: 3px; label: "Connect"; primary: true; clicked => { root.cast-ip-go(root.cast-ip); } }
-                }
                 if root.cast-on : PillButton { label: "Disconnect"; primary: false; clicked => { root.cast-disconnect(); root.cast-sheet = false; } }
             }
         }

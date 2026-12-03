@@ -138,9 +138,14 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 .search-input { width: 900px; }
 
 /* details */
-.d-bg { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; object-fit: cover; opacity: .38; }
-.d-shade { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; background: linear-gradient(90deg, #0b0e14 28%, #0b0e14c0 55%, #0b0e1430 100%), linear-gradient(0deg, #0b0e14 0%, #0b0e1400 50%); }
+.d-bg { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; object-fit: cover; opacity: .75; }
+.d-shade { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; background: linear-gradient(90deg, #0b0e14f2 0%, #0b0e14c8 38%, #0b0e1430 75%), linear-gradient(0deg, #0b0e14 0%, #0b0e14e0 30%, #0b0e1400 60%); }
 .d-body { position: absolute; left: 110px; top: 100px; width: 1150px; }
+.d-body.with-poster { left: 470px; top: 120px; width: 1300px; }
+.d-poster { position: absolute; left: 110px; top: 130px; width: 320px; height: 480px; object-fit: cover; border-radius: 22px; box-shadow: 0 20px 50px #000000b0; border: 1px solid #ffffff22; }
+.d-people { font-size: 18px; color: #9aa3b2; margin-top: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d-more { position: absolute; left: 110px; right: 0; top: 640px; bottom: 0; overflow: hidden; }
+.d-more .row { margin-top: 0; }
 .d-title { font-size: 66px; font-weight: 900; margin: 20px 0 14px; line-height: 1.08; }
 .d-plot { font-size: 23px; color: #d5d9e1; line-height: 1.5; margin-top: 22px; max-height: 172px; overflow: hidden; }
 .d-btns { margin-top: 30px; }
@@ -219,3 +224,5 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 .pill.on { box-shadow: 0 0 0 4px #f2f3f5; background: #1c2230; }
 .pill.sel.on { background: #f2f3f5; }
 .pill-sep { width: 2px; height: 30px; background: #ffffff1c; margin: 0 14px 10px 4px; }
+.with-poster .d-title { font-size: 56px; max-height: 128px; overflow: hidden; }
+.with-poster .d-plot { max-height: 104px; }

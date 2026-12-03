@@ -200,3 +200,22 @@ mod tests {
         assert_eq!(b.len(), 2);
     }
 }
+
+/// Titles like `item` for "More like this": the same category (else a shared genre), best rated
+/// first, newest among equals; never the item itself.
+pub fn similar(items: &[Item], item: &Item, n: usize) -> Vec<Item> {
+    let genres: Vec<String> = item.genre.split([',', '/']).map(|g| g.trim().to_lowercase()).filter(|g| !g.is_empty()).collect();
+    let mut v: Vec<&Item> = items
+        .iter()
+        .filter(|x| x.id != item.id)
+        .filter(|x| {
+            if !item.category.is_empty() {
+                x.category == item.category
+            } else {
+                !genres.is_empty() && x.genre.split([',', '/']).any(|g| genres.contains(&g.trim().to_lowercase()))
+            }
+        })
+        .collect();
+    v.sort_by(|a, b| b.rating.partial_cmp(&a.rating).unwrap_or(std::cmp::Ordering::Equal).then(b.added.cmp(&a.added)));
+    v.into_iter().take(n).cloned().collect()
+}

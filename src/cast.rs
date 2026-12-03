@@ -2,6 +2,7 @@
 //! launch Lumen there through the TV's multiscreen service and send it what to play; the TV
 //! fetches the stream itself and reports back its state, so the phone works as a remote.
 //! The TV side is `tv/app.js` (its header documents the messages).
+#![allow(dead_code)] // the desktop app uses a subset of the commands the phone sends
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::io::ErrorKind;
@@ -72,8 +73,14 @@ pub enum Event {
 
 /// Samsung TVs on this network: SSDP search, then each one's name from its multiscreen service.
 pub fn discover(wait: Duration) -> Vec<Tv> {
+    // Bind to this machine's address on the home network: on a PC with virtual adapters (Hyper-V,
+    // VirtualBox, WSL) a socket on 0.0.0.0 can send the multicast search out of the wrong one.
+    let local = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| { s.connect("8.8.8.8:80")?; s.local_addr() }) // no packet is sent: only picks the route
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| "0.0.0.0".into());
     let mut ips: Vec<String> = Vec::new();
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+    if let Ok(sock) = UdpSocket::bind(format!("{local}:0")).or_else(|_| UdpSocket::bind("0.0.0.0:0")) {
         let _ = sock.set_read_timeout(Some(Duration::from_millis(300)));
         for st in ["urn:dial-multiscreen-org:service:dial:1", "urn:samsung.com:device:RemoteControlReceiver:1"] {
             let msg = format!("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {st}\r\n\r\n");
