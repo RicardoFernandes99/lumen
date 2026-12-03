@@ -1,40 +1,468 @@
-// Lumen for Android: proof of concept (sign in, channel list, play).
-// The real phone screens come later; this only proves the build, libmpv and video rendering.
-import { LineEdit, Button, ListView } from "std-widgets.slint";
+// Lumen for Android: sign in (portrait), then a landscape app with a left rail:
+// Live TV · Movies · Series · Search · Settings, details pages and the player.
+// The phone's back key / gesture goes back inside the app; on the first tab a second back exits.
+import { LineEdit, Button, ListView, Slider, ScrollView } from "std-widgets.slint";
 
-export struct Channel { name: string }
+export struct Cat { name: string, count: int, idx: int, fav: bool }
+export struct Card { title: string, sub: string, image: image, progress: float, rating: string }
+// a home row: kind "poster" | "top" (numbered) | "landscape" (continue watching) | "live" (channels) | "tile" (category)
+export struct HomeRow { title: string, kind: string, cards: [Card] }
+export struct EpgRow { time: string, title: string, desc: string, now: bool, progress: float }
+export struct Ep { title: string, sub: string, plot: string, image: image, progress: float, up-next: bool }
+export struct Opt { label: string, sub: string, selected: bool, header: bool }
+export struct SubRow { release: string, extra: string, header: string }
+export struct ProvRow { name: string, count: int }
+export struct LangChip { name: string, order: int }
+
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+    height: 34px;
+    width: t.preferred-width + 28px;
+    border-radius: 17px;
+    background: selected ? #f2f3f5 : #ffffff24;
+    border-width: selected ? 0 : 1px; border-color: #ffffff2a;
+    t := Text { text: root.text; color: selected ? #0b0e14 : #d6dbe4; font-size: 13px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+// a setting with an on/off switch
+component Toggle inherits Rectangle {
+    in property <string> text;
+    in property <string> hint;
+    in property <bool> on;
+    callback clicked();
+    height: hint != "" ? 52px : 40px;
+    Text { x: 0; y: hint != "" ? 6px : (parent.height - self.height) / 2; width: parent.width - 70px; text: root.text; color: #e6e9ef; font-size: 14px; overflow: elide; }
+    if hint != "" : Text { x: 0; y: 28px; width: parent.width - 70px; text: root.hint; color: #7d8595; font-size: 12px; overflow: elide; }
+    Rectangle {
+        x: parent.width - 52px; y: (parent.height - 28px) / 2; width: 52px; height: 28px; border-radius: 14px;
+        background: on ? #f2f3f5 : #ffffff26;
+        Rectangle { x: on ? parent.width - 25px : 3px; y: 3px; width: 22px; height: 22px; border-radius: 11px; background: on ? #0b0e14 : white;
+            animate x { duration: 120ms; } }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+// a menu row in the drawer
+component DrawerItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> selected;
+    callback clicked();
+    height: 52px; border-radius: 12px;
+    background: selected ? #ffffff1f : dta.pressed ? #ffffff10 : transparent;
+    Path { x: 14px; y: (parent.height - 24px) / 2; width: 24px; height: 24px; viewbox-width: 24; viewbox-height: 24; commands: icon; fill: transparent; stroke: selected ? #f2f3f5 : #aab2c0; stroke-width: 2px; }
+    Text { x: 54px; text: label; color: selected ? white : #c3c9d4; font-size: 16px; font-weight: selected ? 700 : 400; vertical-alignment: center; }
+    dta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// round button with a vector icon (24x24 path commands; the Android font lacks most symbols)
+component RoundButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> filled;
+    in property <string> label;
+    in property <length> size: 48px;
+    callback clicked();
+    width: size; height: size; border-radius: size / 2;
+    background: ta.pressed ? #ffffff40 : #000000a0;
+    Path {
+        width: size * 0.5; height: size * 0.5; viewbox-width: 24; viewbox-height: 24; commands: icon;
+        fill: filled ? white : transparent; stroke: filled ? transparent : white; stroke-width: 2.2px;
+    }
+    if label != "" : Text { text: label; color: white; font-size: size * 0.2; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// ---------------- desktop-style home pieces (same look as ui/app.slint, sized for touch)
+
+// pill button (banner / details): white primary, glassy secondary
+component PillButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <string> icon; // play | heart | heart-on | ""
+    callback clicked;
+    height: 44px;
+    width: pl.preferred-width + (icon != "" ? 58px : 40px);
+    border-radius: 22px;
+    background: primary ? (pba.pressed ? white : #eef0f4) : (pba.pressed ? #ffffff2a : #ffffff17);
+    border-width: primary ? 0 : 1px; border-color: #ffffff26;
+    HorizontalLayout { alignment: center; spacing: 9px;
+        if icon == "play" : Path { y: (parent.height - 14px) / 2; width: 12px; height: 14px; commands: "M 0 0 L 12 7 L 0 14 Z"; fill: primary ? #0b0e14 : white; }
+        if icon == "restart" : Path { y: (parent.height - 16px) / 2; width: 16px; height: 16px; viewbox-width: 16; viewbox-height: 16; commands: "M 3 8 A 5 5 0 1 0 5 4 M 5 0 L 5 4 L 1 4"; stroke: white; stroke-width: 1.8px; fill: transparent; }
+        if icon == "heart" || icon == "heart-on" : Path { y: (parent.height - 18px) / 2; width: 18px; height: 18px; viewbox-width: 24; viewbox-height: 24;
+            commands: "M12 20 L4.6 12.6 A4.4 4.4 0 0 1 12 6.4 A4.4 4.4 0 0 1 19.4 12.6 Z";
+            fill: icon == "heart-on" ? (primary ? #0b0e14 : white) : transparent; stroke: primary ? #0b0e14 : white; stroke-width: 2px; }
+        pl := Text { text: label; color: primary ? #0b0e14 : white; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+    }
+    pba := TouchArea { clicked => { root.clicked(); } }
+}
+
+// one card: poster (title inside over a fade) | landscape (16:9) | live (logo tile)
+component HomeCard inherits Rectangle {
+    in property <Card> data;
+    in property <string> mode: "poster";
+    callback clicked;
+    callback held;
+    property <bool> was-held;
+    Timer { interval: 550ms; running: cta.pressed && !was-held; triggered => { was-held = true; root.held(); } }
+    art := Rectangle {
+        height: mode == "poster" ? parent.width * 1.5 : mode == "live" ? parent.width * 0.62 : parent.width * 0.5625;
+        y: 0;
+        border-radius: 12px;
+        background: mode == "live" ? @linear-gradient(180deg, #1a1f29 0%, #12161e 100%) : @linear-gradient(160deg, #242c3d 0%, #141923 100%);
+        if data.image.width == 0 : Text {
+            x: 12px; width: parent.width - 24px; height: mode == "live" ? parent.height - 34px : parent.height;
+            text: data.title; wrap: word-wrap; color: #ffffff40; font-size: 14px; font-weight: 700;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        Image {
+            source: data.image;
+            image-fit: mode == "live" ? contain : cover;
+            width: mode == "live" ? parent.width * 0.56 : parent.width;
+            height: mode == "live" ? parent.height * 0.5 : parent.height;
+            x: (parent.width - self.width) / 2;
+            y: mode == "live" ? parent.height * 0.12 : 0;
+        }
+        if mode == "poster" && data.rating != "" : Rectangle {
+            x: parent.width - self.width - 8px; y: 8px;
+            width: rt.preferred-width + 14px; height: 22px; border-radius: 6px; background: #000000b0;
+            rt := Text { text: data.rating; color: #ffd166; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        if mode == "poster" : Rectangle {
+            y: parent.height * 0.55; height: parent.height * 0.45;
+            border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;
+            background: @linear-gradient(180deg, #00000000 0%, #000000d8 100%);
+        }
+        if mode == "poster" : VerticalLayout {
+            x: 10px; width: parent.width - 20px; y: parent.height - self.preferred-height - 10px; spacing: 2px;
+            Text { text: data.title; color: white; font-size: 13px; font-weight: 700; wrap: word-wrap; overflow: elide; max-height: 36px; }
+            if data.sub != "" : Text { text: data.sub; color: #ffffffb0; font-size: 11px; overflow: elide; }
+        }
+        if mode == "live" : Rectangle {
+            y: parent.height - 34px; height: 34px; background: #00000066;
+            border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;
+            Text { x: 12px; width: parent.width - 24px; text: data.title; color: #dfe3ea; font-size: 12px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+        }
+        if mode == "landscape" : Rectangle {
+            y: parent.height * 0.45; height: parent.height * 0.55;
+            border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;
+            background: @linear-gradient(180deg, #00000000 0%, #000000e0 100%);
+        }
+        if mode == "landscape" : Text {
+            x: 14px; y: parent.height - (data.sub != "" ? 50px : 32px); width: parent.width - 28px;
+            text: data.title; color: white; font-size: 15px; font-weight: 700; overflow: elide;
+        }
+        if mode == "landscape" && data.sub != "" : Text {
+            x: 14px; y: parent.height - 28px; width: parent.width - 28px;
+            text: data.sub; color: #ffffffc0; font-size: 12px; overflow: elide;
+        }
+        if data.progress > 0 : Rectangle {
+            x: 6px; width: parent.width - 12px; y: parent.height - 9px; height: 4px; border-radius: 2px; background: #00000099;
+            Rectangle { x: 0; width: parent.width * min(1, data.progress); border-radius: 2px; background: #f2f3f5; }
+        }
+        Rectangle { border-radius: 12px; background: cta.pressed ? #00000059 : transparent; border-width: cta.pressed ? 2px : 1px; border-color: cta.pressed ? #f2f3f5 : #ffffff12; }
+    }
+    cta := TouchArea { clicked => { if (!was-held) { root.clicked(); } } pointer-event(e) => { if (e.kind == PointerEventKind.down) { was-held = false; } } }
+}
+
+// big coloured shortcut tile (Live TV / Movies / Series / My list)
+component QuickTile inherits Rectangle {
+    in property <string> label;
+    in property <string> sub;
+    in property <color> c1;
+    in property <color> c2;
+    in property <string> icon;
+    callback clicked;
+    property <string> path: icon == "live" ? "M 2 4 L 22 4 L 22 18 L 2 18 Z M 8 22 L 16 22"
+        : icon == "movies" ? "M 3 3 L 21 3 L 21 21 L 3 21 Z M 7 3 L 7 21 M 17 3 L 17 21"
+        : icon == "series" ? "M 3 3 L 10 3 L 10 10 L 3 10 Z M 14 3 L 21 3 L 21 10 L 14 10 Z M 3 14 L 10 14 L 10 21 L 3 21 Z M 14 14 L 21 14 L 21 21 L 14 21 Z"
+        : "M 12 2 L 15 9 L 22 9.5 L 16.5 14 L 18.5 21 L 12 17 L 5.5 21 L 7.5 14 L 2 9.5 L 9 9 Z";
+    height: 80px; border-radius: 16px;
+    background: @linear-gradient(120deg, c1 0%, c2 100%);
+    Rectangle { clip: true;
+        Path { x: parent.width - 84px; y: 18px; width: 72px; height: 72px; opacity: 0.16; stroke: white; stroke-width: 6px; viewbox-width: 24; viewbox-height: 24; commands: path; } }
+    Rectangle {
+        x: 14px; y: (parent.height - 42px) / 2; width: 42px; height: 42px; border-radius: 12px; background: #ffffff2a;
+        Path { width: 20px; height: 20px; x: 11px; y: 11px; stroke: white; stroke-width: 1.8px; viewbox-width: 24; viewbox-height: 24; commands: path; }
+    }
+    VerticalLayout {
+        x: 68px; width: parent.width - 76px; alignment: center; spacing: 2px;
+        Text { text: label; color: white; font-size: 16px; font-weight: 800; overflow: elide; }
+        Text { text: sub; color: #ffffffcc; font-size: 11px; overflow: elide; }
+    }
+    Rectangle { border-radius: 16px; border-width: 1px; border-color: qta.pressed ? #ffffff70 : #ffffff1a; }
+    qta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component Shelves inherits VerticalLayout {
+    in property <[HomeRow]> rows;
+    callback want(int, int);
+    callback open(int, int);
+    callback hold(int, int);
+    spacing: 22px;
+                        for row[r] in root.rows : VerticalLayout {
+                            spacing: 12px;
+                            Text { text: row.title; color: #eef1f6; font-size: 19px; font-weight: 800; }
+                            Flickable {
+                                property <length> cw: row.kind == "landscape" ? 260px : row.kind == "live" ? 170px : row.kind == "tile" ? 200px : 136px;
+                                property <length> num: row.kind == "top" ? 66px : 0px;
+                                property <length> gap: row.kind == "top" ? 18px : 14px;
+                                property <length> ch: row.kind == "landscape" ? cw * 0.5625 : row.kind == "live" ? cw * 0.62 : row.kind == "tile" ? 92px : cw * 1.5;
+                                height: ch;
+                                content-width: row.cards.length * (num + cw + gap) - gap;
+                                for c[i] in row.cards : Rectangle {
+                                    init => { root.want(r, i); }
+                                    x: i * (num + cw + gap); width: num + cw; height: ch;
+                                    if row.kind == "top" : Text {
+                                        x: 0; y: ch - 120px; width: num + 30px; height: 130px;
+                                        text: i + 1; font-size: i >= 9 ? 84px : 112px; font-weight: 900; letter-spacing: i >= 9 ? -5px : 0px;
+                                        color: #0b0e14; stroke: #f2f3f5; stroke-width: 2px;
+                                        horizontal-alignment: left; vertical-alignment: bottom;
+                                    }
+                                    if row.kind != "tile" : HomeCard {
+                                        x: num; width: cw; height: ch;
+                                        data: c; mode: row.kind == "landscape" ? "landscape" : row.kind == "live" ? "live" : "poster";
+                                        clicked => { root.open(r, i); }
+                                        held => { root.hold(r, i); }
+                                    }
+                                    if row.kind == "tile" : Rectangle {
+                                        border-radius: 14px;
+                                        property <[color]> a: [#b8323a55, #5b47c455, #1f8a6355, #b0457e55, #2f6fb055, #a07a2a55];
+                                        property <[color]> b: [#b8323a14, #5b47c414, #1f8a6314, #b0457e14, #2f6fb014, #a07a2a14];
+                                        background: @linear-gradient(130deg, a[mod(i, 6)] 0%, b[mod(i, 6)] 100%);
+                                        Rectangle { clip: true;
+                                            Path { x: parent.width - 66px; y: 34px; width: 60px; height: 60px; opacity: 0.18; stroke: white; stroke-width: 5px; viewbox-width: 24; viewbox-height: 24;
+                                                commands: "M 3 3 L 21 3 L 21 21 L 3 21 Z M 7 3 L 7 21 M 17 3 L 17 21"; } }
+                                        VerticalLayout {
+                                            padding: 14px; alignment: end; spacing: 2px;
+                                            Text { text: c.title; color: white; font-size: 14px; font-weight: 800; overflow: elide; }
+                                            Text { text: c.sub; color: #ffffffbb; font-size: 11px; }
+                                        }
+                                        Rectangle { border-radius: 14px; border-width: tta.pressed ? 2px : 1px; border-color: tta.pressed ? #ffffffa0 : #ffffff18; }
+                                        tta := TouchArea { clicked => { root.open(r, i); } }
+                                    }
+                                }
+                            }
+                        }
+}
 
 export component AppWindow inherits Window {
-    // "login" | "scan" | "channels" | "player"
+    // "login" | "scan" | "main" | "details" | "player"
     in-out property <string> screen: "login";
+    // main tabs: "home" | "live" | "movies" | "series" | "search" | "settings"
+    in-out property <string> tab: "live";
     in-out property <string> server;
     in-out property <string> username;
     in-out property <string> password;
     in property <string> status;
     in property <bool> busy;
-    in property <[Channel]> channels;
-    in property <string> playing;
-    in property <image> camera;
     in property <string> scan-status;
+    // browsing
+    in property <[Cat]> cats;
+    in-out property <int> cat-index;
+    in property <[Card]> cards;
+    // home
+    in property <[HomeRow]> home-rows;
+    in property <[HomeRow]> search-rows;
+    in property <string> search-count;
+    in property <string> live-count;
+    in property <string> movie-count;
+    in property <string> series-count;
+    in property <string> mylist-count;
+    in property <string> f-kind;
+    in property <string> f-rating;
+    in property <string> f-title;
+    in property <string> f-meta;
+    in property <string> f-plot;
+    in property <image> f-image;
+    in property <int> f-count;
+    in property <int> f-index;
+    callback home-open(int, int);
+    callback home-want(int, int);
+    callback home-hold(int, int);
+    callback play-next;
+    in property <bool> p-has-next;
+    callback f-play();
+    callback f-details();
+    callback f-step(int);
+    // favourites / resume
+    in property <bool> d-fav;
+    in property <string> d-rating;
+    in property <string> d-cast;
+    in property <string> d-director;
+    in property <bool> d-can-restart;
+    callback play-restart();
+    callback want-ep-image(int);
+    in property <string> d-play-label: "Play";
+    in property <string> d-continue;
+    in property <bool> p-fav;
+    in property <[EpgRow]> p-epg;
+    in property <string> p-epg-status;
+    callback toggle-fav();
+    callback play-continue();
+    in property <string> loading;
+    in-out property <string> query;
+    // details
+    in property <string> d-title;
+    in property <string> d-meta;
+    in property <string> d-plot;
+    in property <image> d-poster;
+    in property <image> d-backdrop;
+    in property <bool> d-series;
+    in property <[string]> seasons;
+    in-out property <int> season-index;
+    in property <[Ep]> episodes;
+    in property <string> d-loading;
+    // player
+    in property <string> playing;
+    in property <string> playing-sub;
+    in property <bool> p-live;
+    in property <float> p-pos;
+    in property <float> p-dur;
+    in property <bool> p-paused;
+    in property <bool> p-buffering;
+    in-out property <bool> tracks-open;
+    in property <string> sub-status;
+    in-out property <string> ptab: "subs";
+    in property <[Opt]> sub-opts;
+    in property <[Opt]> audio-opts;
+    in property <string> sub-delay-text: "0.0 s";
+    in-out property <string> sub-title;
+    in-out property <string> sub-season;
+    in-out property <string> sub-episode;
+    in property <bool> sub-is-ep;
+    in property <bool> sub-busy;
+    in property <[LangChip]> sub-langs;
+    in property <[ProvRow]> sub-providers;
+    in property <string> sub-filter: "All";
+    in property <string> sub-sort: "best";
+    in property <[SubRow]> sub-results;
+    in property <float> st-scale: 1;
+    in property <float> st-pos: 100;
+    in property <int> st-color-index;
+    in property <bool> st-box;
+    // settings
+    in property <string> version;
+    in property <string> stats;
+    in-out property <string> ssec: "general";
+    in property <string> s-start: "live";
+    in property <bool> s-awake: true;
+    in property <bool> s-autonext: true;
+    in property <bool> s-deint;
+    in property <bool> s-subs-default: true;
+    in property <bool> s-autosearch: true;
+    in property <[string]> audio-names;
+    in property <int> s-audio-index;
+    in-out property <string> s-os-key;
+    in-out property <string> s-subdl-key;
+    in property <string> cache-size;
+    in property <image> share-qr;
+    in property <bool> share-visible;
+
     callback sign-in();
     callback scan-qr();
     callback scan-cancel();
-    callback play(int);
+    callback select-tab(string);
+    callback select-cat(int);
+    callback cat-filter(string);
+    in property <[Cat]> cat-view;
+    in property <string> sort;
+    in property <string> badge;
+    in property <[Cat]> badges;
+    callback toggle-fav-cat(int);
+    callback set-sort(string);
+    callback set-badge(string);
+    callback open-card(int);
+    callback want-image(int);
+    callback search(string);
+    callback play-movie();
+    callback select-season(int);
+    callback play-episode(int);
+    callback toggle-pause();
+    callback seek-to(float);
+    callback seek-by(float);
     callback stop();
+    callback open-tracks();
+    callback pick-sub(int);
+    callback pick-audio(int);
+    callback sub-delay(float);
+    callback online-open();
+    callback sub-search();
+    callback sub-lang-toggle(int);
+    callback sub-set-filter(string);
+    callback sub-set-sort(string);
+    callback sub-pick(int);
+    callback set-style(string, float);
+    // fraction of the width the side sheet takes (0 = closed): the video is fitted into the rest
+    callback video-right(float);
+    callback sign-out();
+    callback reload();
+    callback settings-section(string);
+    callback set-pref(string, string);
+    callback settings-lang(int);
+    callback save-keys();
+    callback show-share();
+    callback clear-cache();
 
-    // the player screen is see-through: mpv draws the video underneath
-    background: root.screen == "player" ? transparent : #0b0e14;
-
-    // free area: below the status bar, above the navigation bar or the on-screen keyboard
+    property <bool> exit-armed;
+    in-out property <bool> drawer;
+    in-out property <bool> cat-sheet;
+    property <bool> controls: true;
     property <length> top-inset: root.safe-area-insets.top;
+    property <length> left-inset: root.safe-area-insets.left;
+    property <length> right-inset: root.safe-area-insets.right;
     property <length> bottom-edge: root.virtual-keyboard-size.height > 0 ? root.virtual-keyboard-position.y : root.height - root.safe-area-insets.bottom;
 
-    // sign in: one centred column in the free area (it moves up when the keyboard opens)
+    // see-through where something is drawn underneath (mpv video, camera preview)
+    background: root.screen == "player" || root.screen == "scan" ? transparent : #0b0e14;
+
+    pure function fmt(t: float) -> string {
+        if (t < 0) { return "0:00"; }
+        if (t >= 3600) {
+            return floor(t / 3600) + ":" + (mod(floor(t / 60), 60) < 10 ? "0" : "") + mod(floor(t / 60), 60) + ":" + (mod(floor(t), 60) < 10 ? "0" : "") + mod(floor(t), 60);
+        }
+        return floor(t / 60) + ":" + (mod(floor(t), 60) < 10 ? "0" : "") + mod(floor(t), 60);
+    }
+
+    // back key / gesture: one level up inside the app; accepting it keeps Android from closing the app
+    function go-back() -> EventResult {
+        if (root.screen == "player" && root.tracks-open) { root.tracks-open = false; return accept; }
+        if (root.screen == "player") { root.stop(); return accept; }
+        if (root.screen == "details") { root.screen = "main"; return accept; }
+        if (root.screen == "scan") { root.scan-cancel(); return accept; }
+        if (root.screen == "main" && root.drawer) { root.drawer = false; return accept; }
+        if (root.screen == "main" && root.cat-sheet) { root.cat-sheet = false; return accept; }
+        if (root.screen == "main") {
+            if (root.tab != "home") { root.select-tab("home"); return accept; }
+            if (root.exit-armed) { return reject; }
+            root.exit-armed = true;
+            return accept;
+        }
+        return reject;
+    }
+
+    changed screen => { keys.focus(); root.controls = true; root.tracks-open = false; }
+    changed tab => { if (root.tab != "search") { keys.focus(); } }
+
+    Timer { interval: 8s; running: root.screen == "main" && root.tab == "home" && root.f-count > 1; triggered => { root.f-step(1); } }
+    Timer { interval: 2s; running: root.exit-armed; triggered => { root.exit-armed = false; } }
+    Timer { interval: 4s; running: root.screen == "player" && root.controls && !root.p-paused && !root.tracks-open; triggered => { root.controls = false; } }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Back) { return root.go-back(); }
+            reject
+        }
+
+    // ------------------------------------------------------------------ sign in (portrait)
     if root.screen == "login" : Rectangle {
         y: root.top-inset;
         height: root.bottom-edge - root.top-inset;
         Flickable {
-            form := VerticalLayout {
+            VerticalLayout {
                 height: max(parent.height, self.preferred-height);
                 alignment: center;
                 padding-left: max(24px, (root.width - 400px) / 2);
@@ -60,22 +488,18 @@ export component AppWindow inherits Window {
         }
     }
 
-    // QR scanner: live camera, dimmed outside a square viewfinder with corner marks
+    // ------------------------------------------------------------------ QR scanner
     if root.screen == "scan" : Rectangle {
-        background: black;
         property <length> box: min(self.width, self.height) * 0.62;
         property <length> bx: (self.width - box) / 2;
         property <length> by: (self.height - box) / 2;
         property <length> arm: 36px;
         property <length> th: 5px;
-        property <color> accent: #6ea8fe;
-        Image { width: parent.width; height: parent.height; source: root.camera; image-fit: cover; }
-        // dimmed frame around the viewfinder
+        property <color> accent: #f2f3f5;
         Rectangle { x: 0; y: 0; width: parent.width; height: by; background: #000000a8; }
         Rectangle { x: 0; y: by + box; width: parent.width; height: parent.height - by - box; background: #000000a8; }
         Rectangle { x: 0; y: by; width: bx; height: box; background: #000000a8; }
         Rectangle { x: bx + box; y: by; width: parent.width - bx - box; height: box; background: #000000a8; }
-        // corner marks
         Rectangle { x: bx - th; y: by - th; width: arm; height: th; background: accent; }
         Rectangle { x: bx - th; y: by - th; width: th; height: arm; background: accent; }
         Rectangle { x: bx + box + th - arm; y: by - th; width: arm; height: th; background: accent; }
@@ -86,37 +510,668 @@ export component AppWindow inherits Window {
         Rectangle { x: bx + box; y: by + box + th - arm; width: th; height: arm; background: accent; }
         Text { x: 0; y: by / 2 - 14px; width: parent.width; text: "Scan the QR code"; color: white; font-size: 20px; font-weight: 700; horizontal-alignment: center; }
         Text { x: 0; y: by / 2 + 14px; width: parent.width; text: root.scan-status != "" ? root.scan-status : "Lumen on your PC: Settings → Account → Share account"; color: #c9cfda; font-size: 13px; horizontal-alignment: center; }
-        // back
-        Rectangle { x: 16px; y: root.top-inset + 12px; width: 48px; height: 48px; border-radius: 24px; background: #000000a0;
-            Text { text: "‹"; color: white; font-size: 30px; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { clicked => { root.scan-cancel(); } } }
+        RoundButton { x: 16px; y: root.top-inset + 12px; icon: "M15 5 L8 12 L15 19"; clicked => { root.scan-cancel(); } }
         Button { x: (parent.width - 160px) / 2; y: by + box + (parent.height - by - box - 40px) / 2; width: 160px; height: 40px; text: "Cancel"; clicked => { root.scan-cancel(); } }
     }
 
-    if root.screen == "channels" : VerticalLayout {
-        padding-top: root.top-inset + 8px; padding-left: max(24px, root.safe-area-insets.left); padding-right: max(24px, root.safe-area-insets.right);
-        Text { text: "Live TV"; color: white; font-size: 24px; font-weight: 800; height: 44px; }
-        Text { text: root.status; color: #9aa3b2; font-size: 12px; height: 20px; }
-        ListView {
-            for c[i] in root.channels : Rectangle {
-                height: 56px;
-                background: ta.pressed ? #ffffff1a : transparent;
-                Text { x: 16px; width: parent.width - 32px; text: c.name; color: #e6e9ef; font-size: 16px; vertical-alignment: center; overflow: elide; }
-                Rectangle { y: parent.height - 1px; height: 1px; background: #ffffff10; }
-                ta := TouchArea { clicked => { root.play(i); } }
+    // ------------------------------------------------------------------ main (landscape): rail + tab content
+    // ------------------------------------------------------------------ main (landscape): top bar, full-width content, menu in a drawer
+    if root.screen == "main" : Rectangle {
+        property <length> bar: 60px;
+        property <bool> browse: root.tab == "live" || root.tab == "movies" || root.tab == "series" || root.tab == "mylist";
+        HorizontalLayout {
+            y: root.top-inset + 6px; height: 48px;
+            padding-left: root.left-inset + 12px; padding-right: root.right-inset + 12px; spacing: 12px;
+            RoundButton { y: 2px; size: 44px; icon: "M4 7 L20 7 M4 12 L20 12 M4 17 L20 17"; clicked => { root.drawer = true; } }
+            Text { text: root.tab == "home" ? "Lumen" : root.tab == "live" ? "Live TV" : root.tab == "movies" ? "Movies" : root.tab == "series" ? "Series" : root.tab == "search" ? "Search" : root.tab == "mylist" ? "My list" : "Settings"; color: white; font-size: 22px; font-weight: 800; vertical-alignment: center; }
+            if browse && root.tab != "mylist" && root.cats.length > 0 : Rectangle {
+                y: 6px; height: 36px; width: min(cbt.preferred-width + 52px, 320px); border-radius: 18px;
+                background: cba.pressed ? #ffffff30 : #ffffff1a; border-width: 1px; border-color: #ffffff2a;
+                cbt := Text { x: 16px; width: parent.width - 48px; text: root.cats[root.cat-index].name; color: white; font-size: 14px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                Path { x: parent.width - 30px; y: (parent.height - 14px) / 2; width: 14px; height: 14px; viewbox-width: 24; viewbox-height: 24; commands: "M5 9 L12 16 L19 9"; stroke: white; stroke-width: 2.5px; }
+                cba := TouchArea { clicked => { root.cat-filter(""); root.cat-sheet = true; } }
+            }
+            Rectangle { }
+            if root.tab != "search" : RoundButton { y: 2px; size: 44px; icon: "M10 3 A7 7 0 1 1 9.99 3 Z M15 15 L21 21"; clicked => { root.select-tab("search"); } }
+        }
+        Rectangle {
+            x: root.left-inset; y: root.top-inset + bar; width: parent.width - root.left-inset; height: parent.height - self.y;
+            if root.tab == "home" : Rectangle {
+                // ambient backdrop: the featured title, very dim (as on the desktop)
+                if root.f-count > 0 : Image { y: -parent.y; width: parent.width; height: root.height; source: root.f-image; image-fit: cover; opacity: 0.16; }
+                if root.f-count > 0 : Rectangle { y: -parent.y; height: root.height; background: @linear-gradient(180deg, #0b0e14a0 0%, #0b0e14f0 55%, #0b0e14 100%); }
+                if root.loading != "" && root.home-rows.length == 0 : Text { text: root.loading; color: #8b93a3; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
+                Flickable {
+                    content-height: hcol.preferred-height;
+                    hcol := VerticalLayout {
+                        padding-left: 16px; padding-right: 16px + root.right-inset; padding-top: 4px; padding-bottom: 28px; spacing: 22px;
+                        // featured banner
+                        if root.f-count > 0 : Rectangle {
+                            height: min(root.height - root.top-inset - 90px, 360px);
+                            border-radius: 22px; clip: true; background: #141924;
+                            Image { width: parent.width; height: parent.height; source: root.f-image; image-fit: cover; }
+                            Rectangle { background: @linear-gradient(90deg, #07090ef2 0%, #07090eb0 38%, #07090e10 75%); }
+                            Rectangle { background: @linear-gradient(0deg, #07090ee0 0%, #07090e00 45%); }
+                            // swipe left / right for the next / previous title, tap for its details
+                            TouchArea {
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.up) {
+                                        if (self.mouse-x - self.pressed-x < -40px) { root.f-step(1); }
+                                        else if (self.mouse-x - self.pressed-x > 40px) { root.f-step(-1); }
+                                        else if (abs(self.mouse-x - self.pressed-x) < 12px && abs(self.mouse-y - self.pressed-y) < 12px) { root.f-details(); }
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                x: 28px; width: min(560px, parent.width - 56px);
+                                padding-bottom: 26px; spacing: 10px; alignment: end;
+                                HorizontalLayout { spacing: 8px; alignment: start; height: 24px;
+                                    Rectangle { width: 62px; border-radius: 12px; background: #ffffff26; border-width: 1px; border-color: #ffffff30;
+                                        Text { text: root.f-kind; color: white; font-size: 10px; font-weight: 800; letter-spacing: 1.5px; horizontal-alignment: center; vertical-alignment: center; } }
+                                    if root.f-rating != "" : Rectangle { width: 58px; border-radius: 12px; background: #00000080;
+                                        Text { text: root.f-rating; color: #ffd166; font-size: 12px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
+                                    Text { text: root.f-meta; color: #e6e9ef; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                }
+                                Text { text: root.f-title; color: white; font-size: 30px; font-weight: 900; wrap: word-wrap; overflow: elide; max-height: 76px; }
+                                if root.f-plot != "" : Text { text: root.f-plot; color: #d5d9e1; font-size: 13px; wrap: word-wrap; overflow: elide; height: 36px; }
+                                HorizontalLayout { spacing: 12px; alignment: start; padding-top: 4px;
+                                    PillButton { label: "Play"; primary: true; icon: "play"; clicked => { root.f-play(); } }
+                                    PillButton { label: "Details"; clicked => { root.f-details(); } }
+                                }
+                            }
+                        }
+                        if root.f-count > 1 : HorizontalLayout {
+                            alignment: center; spacing: 8px; height: 8px;
+                            for d[i] in root.f-count : Rectangle {
+                                width: i == root.f-index ? 30px : 8px; height: 8px; border-radius: 4px;
+                                background: i == root.f-index ? white : #ffffff40;
+                                animate width { duration: 200ms; }
+                            }
+                        }
+                        // shortcuts
+                        HorizontalLayout { spacing: 12px; height: 80px;
+                            QuickTile { horizontal-stretch: 1; label: "Live TV"; sub: root.live-count; icon: "live"; c1: #b8323a66; c2: #b8323a1a; clicked => { root.select-tab("live"); } }
+                            QuickTile { horizontal-stretch: 1; label: "Movies"; sub: root.movie-count; icon: "movies"; c1: #5b47c466; c2: #5b47c41a; clicked => { root.select-tab("movies"); } }
+                            QuickTile { horizontal-stretch: 1; label: "Series"; sub: root.series-count; icon: "series"; c1: #1f8a6366; c2: #1f8a631a; clicked => { root.select-tab("series"); } }
+                            QuickTile { horizontal-stretch: 1; label: "My list"; sub: root.mylist-count; icon: "list"; c1: #b0457e66; c2: #b0457e1a; clicked => { root.select-tab("mylist"); } }
+                        }
+                        Shelves { rows: root.home-rows; hold(r, i) => { root.home-hold(r, i); } want(r, i) => { root.home-want(r, i); } open(r, i) => { root.home-open(r, i); } }
+                    }
+                }
+            }
+            if browse : VerticalLayout {
+                Rectangle {
+                        if root.loading != "" : Text { text: root.loading; color: #8b93a3; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
+                        // channels: rows with logos
+                        if root.loading == "" && root.tab == "live" : ListView {
+                            property <[Card]> m: root.cards;
+                            changed m => { self.content-y = 0; }
+                            for ch[i] in root.cards : Rectangle {
+                                property <int> idx: i;
+                                init => { root.want-image(idx); }
+                                changed idx => { root.want-image(idx); }
+                                height: 68px;
+                                background: lta.pressed ? #ffffff14 : transparent;
+                                Rectangle { x: 16px; y: 10px; width: 80px; height: 48px; border-radius: 8px; background: @linear-gradient(180deg, #1a1f29 0%, #12161e 100%);
+                                    Image { x: 6px; y: 5px; width: parent.width - 12px; height: parent.height - 10px; source: ch.image; image-fit: contain; } }
+                                Text { x: 112px; y: ch.sub != "" ? 12px : 0; height: ch.sub != "" ? 22px : parent.height; width: parent.width - 130px; text: ch.title; color: #eef1f6; font-size: 15px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                                if ch.sub != "" : Text { x: 112px; y: 35px; width: min(parent.width - 130px, 520px); text: ch.sub; color: #9aa3b2; font-size: 12px; overflow: elide; }
+                                if ch.progress > 0 : Rectangle { x: parent.width - 150px; y: 30px; width: 110px; height: 4px; border-radius: 2px; background: #ffffff1a;
+                                    Rectangle { x: 0; width: parent.width * min(1, ch.progress); border-radius: 2px; background: #f2f3f5; } }
+                                Rectangle { x: 104px; y: parent.height - 1px; height: 1px; background: #ffffff0d; }
+                                lta := TouchArea { clicked => { root.open-card(idx); } }
+                            }
+                        }
+                        // movies / series: poster grid
+                        if root.loading == "" && root.tab != "live" : Rectangle {
+                            property <int> cols: max(1, floor((self.width - root.right-inset - 12px) / 132px));
+                            property <length> cw: (self.width - root.right-inset - 12px) / cols - 12px;
+                            ListView {
+                                    property <[Card]> m: root.cards;
+                                changed m => { self.content-y = 0; }
+                                for r in ceil(root.cards.length / cols) : HorizontalLayout {
+                                    height: cw * 1.5 + 52px;
+                                    padding-left: 12px; padding-top: 12px; spacing: 12px;
+                                    alignment: start;
+                                    for c in cols : Rectangle {
+                                        property <int> idx: r * cols + c;
+                                        init => { if (idx < root.cards.length) { root.want-image(idx); } }
+                                        changed idx => { if (idx < root.cards.length) { root.want-image(idx); } }
+                                        width: cw;
+                                        visible: idx < root.cards.length;
+                                        Rectangle { y: 0; height: cw * 1.5; border-radius: 10px; background: #ffffff0d;
+                                            Text { text: root.cards[idx].title; color: #6b7383; font-size: 11px; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; width: parent.width - 12px; }
+                                            Image { width: parent.width; height: parent.height; source: root.cards[idx].image; image-fit: cover; }
+                                            Rectangle { background: pta.pressed ? #ffffff26 : transparent; border-radius: 10px; } }
+                                        Text { y: cw * 1.5 + 6px; width: parent.width; text: root.cards[idx].title; color: #e6e9ef; font-size: 12px; overflow: elide; }
+                                        Text { y: cw * 1.5 + 23px; width: parent.width; text: root.cards[idx].sub; color: #7d8595; font-size: 11px; overflow: elide; }
+                                        pta := TouchArea { clicked => { root.open-card(idx); } }
+                                    }
+                                }
+                            }
+                        }
+                }
+            }
+    // search across everything
+            if root.tab == "search" : VerticalLayout {
+                padding-top: 4px; padding-left: 16px; padding-right: max(16px, root.right-inset); spacing: 8px;
+                HorizontalLayout {
+                    spacing: 12px; height: 44px;
+                    LineEdit { text <=> root.query; placeholder-text: "Channels, movies, series"; edited(t) => { root.search(t); } accepted(t) => { root.search(t); } }
+                }
+                Text { text: root.query == "" ? "Type at least 2 letters." : root.search-rows.length == 0 ? "Nothing found." : root.search-count; color: #7d8595; font-size: 12px; height: 18px; }
+                ScrollView {
+                    VerticalLayout { padding-bottom: 28px; padding-top: 6px;
+                        Shelves { rows: root.search-rows; want(r, i) => { root.home-want(r + 1000, i); } open(r, i) => { root.home-open(r + 1000, i); } }
+                    }
+                }
+            }
+    // settings: sections on the left, the section's options on the right (same sections as the PC)
+            if root.tab == "settings" : HorizontalLayout {
+                Rectangle {
+                    width: 200px; background: #0d1118;
+                    VerticalLayout {
+                        padding-top: 8px; alignment: start;
+                        for s[i] in [{ id: "general", name: "General" }, { id: "playback", name: "Playback" }, { id: "subtitles", name: "Subtitles" }, { id: "account", name: "Account" }, { id: "about", name: "About" }] : Rectangle {
+                            height: 46px;
+                            background: root.ssec == s.id ? #ffffff1f : sta2.pressed ? #ffffff10 : transparent;
+                            Rectangle { x: 0; width: 3px; background: root.ssec == s.id ? #f2f3f5 : transparent; }
+                            Text { x: 16px; text: s.name; color: root.ssec == s.id ? white : #c3c9d4; font-size: 14px; vertical-alignment: center; font-weight: root.ssec == s.id ? 700 : 400; }
+                            sta2 := TouchArea { clicked => { root.ssec = s.id; root.settings-section(s.id); } }
+                        }
+                    }
+                }
+                Flickable {
+                    content-height: sbody.preferred-height;
+                    sbody := VerticalLayout {
+                        padding-top: 12px; padding-left: 24px; padding-right: max(24px, root.right-inset + 16px); padding-bottom: 24px;
+                        spacing: 14px; alignment: start;
+
+                        if root.ssec == "general" : VerticalLayout {
+                            spacing: 14px;
+                            Text { text: "GENERAL"; color: #7d8595; font-size: 12px; font-weight: 700; }
+                            HorizontalLayout {
+                                spacing: 8px; height: 40px; alignment: start;
+                                Text { width: 220px; text: "Start on"; color: #e6e9ef; font-size: 14px; vertical-alignment: center; }
+                                Pill { y: 3px; text: "Home"; selected: root.s-start == "home"; clicked => { root.set-pref("start", "home"); } }
+                                Pill { y: 3px; text: "Live TV"; selected: root.s-start == "live"; clicked => { root.set-pref("start", "live"); } }
+                                Pill { y: 3px; text: "Movies"; selected: root.s-start == "movies"; clicked => { root.set-pref("start", "movies"); } }
+                                Pill { y: 3px; text: "Series"; selected: root.s-start == "series"; clicked => { root.set-pref("start", "series"); } }
+                            }
+                            Toggle { text: "Keep the screen on while playing"; on: root.s-awake; clicked => { root.set-pref("awake", root.s-awake ? "0" : "1"); } }
+                        }
+
+                        if root.ssec == "playback" : VerticalLayout {
+                            spacing: 14px;
+                            Text { text: "PLAYBACK"; color: #7d8595; font-size: 12px; font-weight: 700; }
+                            Toggle { text: "Play the next episode by itself"; hint: "Starts 3 s after an episode ends"; on: root.s-autonext; clicked => { root.set-pref("autonext", root.s-autonext ? "0" : "1"); } }
+                            Toggle { text: "Deinterlace"; hint: "Smoother picture on 1080i / 576i live channels"; on: root.s-deint; clicked => { root.set-pref("deint", root.s-deint ? "0" : "1"); } }
+                            Text { text: "Audio language"; color: #e6e9ef; font-size: 14px; }
+                            Flickable {
+                                height: 40px; content-width: arow.preferred-width;
+                                arow := HorizontalLayout {
+                                    spacing: 6px; padding-top: 3px; padding-bottom: 3px;
+                                    for a[i] in root.audio-names : Pill { text: a; selected: root.s-audio-index == i; clicked => { root.set-pref("audio", i); } }
+                                }
+                            }
+                        }
+
+                        if root.ssec == "subtitles" : VerticalLayout {
+                            spacing: 14px;
+                            Text { text: "SUBTITLES"; color: #7d8595; font-size: 12px; font-weight: 700; }
+                            Toggle { text: "Turn on built-in subtitles in my languages"; on: root.s-subs-default; clicked => { root.set-pref("subsdefault", root.s-subs-default ? "0" : "1"); } }
+                            Toggle { text: "Search online when there are none"; hint: "Loads the best match for movies and episodes"; on: root.s-autosearch; clicked => { root.set-pref("autosearch", root.s-autosearch ? "0" : "1"); } }
+                            Text { text: "Languages (tap in order of preference)"; color: #e6e9ef; font-size: 14px; }
+                            Flickable {
+                                height: 40px; content-width: slrow.preferred-width;
+                                slrow := HorizontalLayout {
+                                    spacing: 6px; padding-top: 3px; padding-bottom: 3px;
+                                    for l[i] in root.sub-langs : Pill { text: l.order > 0 ? l.order + "  " + l.name : l.name; selected: l.order > 0; clicked => { root.settings-lang(i); } }
+                                }
+                            }
+                            Text { text: "Style"; color: #e6e9ef; font-size: 14px; }
+                            HorizontalLayout {
+                                spacing: 12px; height: 40px;
+                                Text { width: 120px; text: "Size"; color: #c3c9d4; font-size: 14px; vertical-alignment: center; }
+                                Slider { minimum: 0.5; maximum: 2.5; value: root.st-scale; released(v) => { root.set-style("scale", v); } }
+                                Text { width: 56px; text: round(root.st-scale * 100) + "%"; color: white; font-size: 13px; vertical-alignment: center; horizontal-alignment: right; }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px; height: 40px;
+                                Text { width: 120px; text: "Position"; color: #c3c9d4; font-size: 14px; vertical-alignment: center; }
+                                Slider { minimum: 50; maximum: 100; value: root.st-pos; released(v) => { root.set-style("pos", v); } }
+                                Text { width: 56px; text: root.st-pos >= 99.5 ? "Bottom" : round(root.st-pos) + ""; color: white; font-size: 13px; vertical-alignment: center; horizontal-alignment: right; }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px; height: 44px; alignment: start;
+                                Text { width: 120px; text: "Colour"; color: #c3c9d4; font-size: 14px; vertical-alignment: center; }
+                                for c[i] in [#FFFFFF, #FFE15C, #7DE3FF, #9CFF8A] : Rectangle {
+                                    width: 40px; height: 40px; border-radius: 20px; background: c;
+                                    border-width: root.st-color-index == i ? 3px : 1px; border-color: root.st-color-index == i ? #f2f3f5 : #ffffff40;
+                                    TouchArea { clicked => { root.set-style("color", i); } }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px; height: 40px; alignment: start;
+                                Text { width: 120px; text: "Background"; color: #c3c9d4; font-size: 14px; vertical-alignment: center; }
+                                Pill { y: 3px; text: "Outline"; selected: !root.st-box; clicked => { root.set-style("box", 0); } }
+                                Pill { y: 3px; text: "Box"; selected: root.st-box; clicked => { root.set-style("box", 1); } }
+                            }
+                            Text { text: "Online subtitle keys"; color: #e6e9ef; font-size: 14px; }
+                            LineEdit { text <=> root.s-os-key; placeholder-text: "OpenSubtitles API key"; }
+                            LineEdit { text <=> root.s-subdl-key; placeholder-text: "SubDL API key"; }
+                            HorizontalLayout { alignment: start; height: 44px; Button { text: "Save keys"; clicked => { root.save-keys(); } } }
+                        }
+
+                        if root.ssec == "account" : VerticalLayout {
+                            spacing: 14px;
+                            Text { text: "ACCOUNT"; color: #7d8595; font-size: 12px; font-weight: 700; }
+                            Rectangle {
+                                height: 96px; border-radius: 12px; background: #ffffff0a;
+                                VerticalLayout {
+                                    padding: 16px; spacing: 4px;
+                                    Text { text: root.username; color: white; font-size: 16px; font-weight: 700; overflow: elide; }
+                                    Text { text: root.server; color: #9aa3b2; font-size: 13px; overflow: elide; }
+                                    Text { text: root.stats; color: #7d8595; font-size: 12px; overflow: elide; }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px; alignment: start; height: 44px;
+                                Button { text: root.share-visible ? "Hide QR code" : "Share account (QR)"; clicked => { root.show-share(); } }
+                                Button { text: "Reload catalogue"; clicked => { root.reload(); } }
+                                Button { text: "Sign out"; clicked => { root.sign-out(); } }
+                            }
+                            if root.share-visible : HorizontalLayout {
+                                spacing: 20px; alignment: start;
+                                Rectangle { width: 240px; height: 240px; border-radius: 12px; background: white;
+                                    Image { x: 12px; y: 12px; width: 216px; height: 216px; source: root.share-qr; image-rendering: pixelated; } }
+                                Text { width: 260px; text: "Scan with Lumen on another phone (Sign in with QR code). It contains your password: only show it to people you trust."; color: #9aa3b2; font-size: 13px; wrap: word-wrap; }
+                            }
+                        }
+
+                        if root.ssec == "about" : VerticalLayout {
+                            spacing: 14px;
+                            Text { text: "ABOUT"; color: #7d8595; font-size: 12px; font-weight: 700; }
+                            Text { text: "Lumen " + root.version + " for Android"; color: white; font-size: 16px; font-weight: 700; }
+                            Text { text: "IPTV player for Xtream Codes providers, with subtitles from OpenSubtitles and SubDL."; color: #9aa3b2; font-size: 13px; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: 12px; height: 44px; alignment: start;
+                                Text { text: "Image cache: " + root.cache-size; color: #e6e9ef; font-size: 14px; vertical-alignment: center; }
+                                Button { text: "Clear cache"; clicked => { root.clear-cache(); } }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    if root.screen == "player" : Rectangle {
-        // tap anywhere for the controls; for now just a back button and the channel name
-        HorizontalLayout {
-            y: 12px; height: 48px; padding-left: 12px; padding-right: 12px; spacing: 12px;
-            Rectangle { width: 48px; height: 48px; border-radius: 24px; background: #000000a0;
-                Text { text: "‹"; color: white; font-size: 30px; horizontal-alignment: center; vertical-alignment: center; }
-                TouchArea { clicked => { root.stop(); } } }
-            Text { text: root.playing; color: white; font-size: 16px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+    // menu drawer (☰): slides over the content; tap outside or back closes it
+    if root.screen == "main" && root.drawer : Rectangle {
+        background: #00000090;
+        TouchArea { clicked => { root.drawer = false; } }
+        Rectangle {
+            x: 0; width: root.left-inset + 280px; background: #0f131b;
+            TouchArea { }
+            VerticalLayout {
+                padding-top: root.top-inset + 14px; padding-left: root.left-inset + 12px; padding-right: 12px; spacing: 4px; alignment: start;
+                HorizontalLayout { padding-left: 12px; height: 60px; Text { text: "Lumen"; color: white; font-size: 28px; font-weight: 800; vertical-alignment: center; } }
+                DrawerItem { label: "Home"; icon: "M3 11 L12 3 L21 11 M5 9 L5 21 L19 21 L19 9 M10 21 L10 14 L14 14 L14 21"; selected: root.tab == "home"; clicked => { root.drawer = false; root.select-tab("home"); } }
+                DrawerItem { label: "My list"; icon: "M 12 2 L 15 9 L 22 9.5 L 16.5 14 L 18.5 21 L 12 17 L 5.5 21 L 7.5 14 L 2 9.5 L 9 9 Z"; selected: root.tab == "mylist"; clicked => { root.drawer = false; root.select-tab("mylist"); } }
+                DrawerItem { label: "Live TV"; icon: "M3 7 L21 7 L21 19 L3 19 Z M8 3 L12 7 L16 3"; selected: root.tab == "live"; clicked => { root.drawer = false; root.select-tab("live"); } }
+                DrawerItem { label: "Movies"; icon: "M4 4 L20 4 L20 20 L4 20 Z M8 4 L8 20 M16 4 L16 20 M4 9 L8 9 M4 15 L8 15 M16 9 L20 9 M16 15 L20 15"; selected: root.tab == "movies"; clicked => { root.drawer = false; root.select-tab("movies"); } }
+                DrawerItem { label: "Series"; icon: "M4 9 L20 9 L20 20 L4 20 Z M6 6 L18 6 M8 3 L16 3"; selected: root.tab == "series"; clicked => { root.drawer = false; root.select-tab("series"); } }
+                Rectangle { height: 1px; background: #ffffff14; }
+                DrawerItem { label: "Settings"; icon: "M4 6 L20 6 M4 12 L20 12 M4 18 L20 18 M9 4 L9 8 M15 10 L15 14 M7 16 L7 20"; selected: root.tab == "settings"; clicked => { root.drawer = false; root.select-tab("settings"); } }
+            }
         }
-        if root.status != "" : Text { text: root.status; color: white; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+    }
+
+    // filter menu: full screen, searchable, big rows (from the category button in the top bar)
+    if root.screen == "main" && root.cat-sheet : Rectangle {
+        background: #0b0e14;
+        TouchArea { }
+        HorizontalLayout {
+            y: root.top-inset + 6px; height: 48px;
+            padding-left: root.left-inset + 12px; padding-right: root.right-inset + 12px; spacing: 12px;
+            RoundButton { y: 2px; size: 44px; icon: "M15 5 L8 12 L15 19"; clicked => { root.cat-sheet = false; } }
+            Text { text: "Categories"; color: white; font-size: 22px; font-weight: 800; vertical-alignment: center; }
+            fq := LineEdit { y: 4px; height: 40px; placeholder-text: "Filter categories"; edited(t) => { root.cat-filter(t); } }
+        }
+        property <bool> vod: root.tab == "movies" || root.tab == "series";
+        property <length> side: vod ? 300px : 0px;
+        // sort + service filters (movies / series), as on the desktop
+        if vod : Flickable {
+            x: root.left-inset + 12px; y: root.top-inset + 64px; width: side - 12px; height: parent.height - self.y;
+            content-height: fcol.preferred-height;
+            fcol := VerticalLayout {
+                spacing: 8px; padding-bottom: 20px; padding-right: 12px;
+                Text { text: "SORT"; color: #7f8899; font-size: 11px; font-weight: 800; letter-spacing: 1.5px; }
+                for k in [{ id: "", t: "Default" }, { id: "newest", t: "Newest" }, { id: "az", t: "A – Z" }, { id: "rating", t: "Top rated" }] : Rectangle {
+                    height: 40px; border-radius: 20px;
+                    background: root.sort == k.id ? #f3f4f6 : ska.pressed ? #ffffff14 : #ffffff0a;
+                    Text { x: 18px; text: k.t; color: root.sort == k.id ? #0b0e14 : #d0d5de; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                    ska := TouchArea { clicked => { root.set-sort(k.id); } }
+                }
+                if root.badges.length > 0 : Text { text: "SHOW ONLY"; color: #7f8899; font-size: 11px; font-weight: 800; letter-spacing: 1.5px; }
+                for b in root.badges : Rectangle {
+                    height: 40px; border-radius: 20px;
+                    background: root.badge == b.name ? #f3f4f6 : bka.pressed ? #ffffff14 : #ffffff0a;
+                    Text { x: 18px; width: parent.width - 90px; text: b.name; color: root.badge == b.name ? #0b0e14 : #d0d5de; font-size: 14px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                    Text { x: parent.width - 70px; width: 54px; text: b.count; color: root.badge == b.name ? #0b0e14a0 : #7f8899; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
+                    bka := TouchArea { clicked => { root.set-badge(b.name); } }
+                }
+            }
+        }
+        ListView {
+            x: root.left-inset + side; y: root.top-inset + 64px; width: parent.width - root.left-inset - root.right-inset - side; height: parent.height - self.y;
+            for c in root.cat-view : Rectangle {
+                height: 56px;
+                background: c.idx == root.cat-index ? #ffffff1a : cta.pressed ? #ffffff10 : transparent;
+                Text { x: 24px; width: parent.width - 170px; text: c.name; color: c.idx == root.cat-index ? white : #dfe3ea; font-size: 16px; vertical-alignment: center; overflow: elide; font-weight: c.idx == root.cat-index ? 800 : 500; }
+                Text { x: parent.width - 150px; width: 72px; text: c.count; color: #7f8899; font-size: 14px; vertical-alignment: center; horizontal-alignment: right; }
+                Rectangle { x: 24px; y: parent.height - 1px; width: parent.width - 48px; height: 1px; background: #ffffff0d; }
+                cta := TouchArea { clicked => { root.cat-sheet = false; root.select-cat(c.idx); } }
+                // star: pin the category at the top (favourite categories, shared with the PC)
+                if c.idx > 0 : Rectangle {
+                    x: parent.width - 64px; y: 6px; width: 44px; height: 44px; border-radius: 22px;
+                    background: sfa.pressed ? #ffffff20 : transparent;
+                    Path { width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24; commands: "M 12 2 L 15 9 L 22 9.5 L 16.5 14 L 18.5 21 L 12 17 L 5.5 21 L 7.5 14 L 2 9.5 L 9 9 Z";
+                        fill: c.fav ? #f3f4f6 : transparent; stroke: c.fav ? #f3f4f6 : #7f8899; stroke-width: 1.8px; }
+                    sfa := TouchArea { clicked => { root.toggle-fav-cat(c.idx); } }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ details (movie / series)
+    if root.screen == "details" : Rectangle {
+        Image { width: parent.width; height: parent.height; source: root.d-backdrop; image-fit: cover; opacity: 0.35; }
+        Rectangle { background: @linear-gradient(90deg, #0b0e14 35%, #0b0e14c0 70%, #0b0e1480 100%); }
+        Rectangle {
+            x: root.left-inset + 24px; y: root.top-inset + 72px; width: 170px; height: 255px; border-radius: 12px; background: #ffffff10;
+            Image { width: parent.width; height: parent.height; source: root.d-poster; image-fit: cover; }
+        }
+        Rectangle {
+            x: root.left-inset + 24px + 170px + 24px; y: root.top-inset + 72px;
+            width: root.width - self.x - max(24px, root.right-inset); height: root.height - self.y - 16px;
+            VerticalLayout {
+                spacing: 8px;
+                Text { vertical-stretch: 0; text: root.d-title; color: white; font-size: 26px; font-weight: 800; wrap: word-wrap; }
+                HorizontalLayout { vertical-stretch: 0; spacing: 8px; alignment: start; height: 24px;
+                    Rectangle { width: 62px; border-radius: 12px; background: #ffffff26; border-width: 1px; border-color: #ffffff30;
+                        Text { text: root.d-series ? "SERIES" : "MOVIE"; color: white; font-size: 10px; font-weight: 800; letter-spacing: 1.5px; horizontal-alignment: center; vertical-alignment: center; } }
+                    if root.d-rating != "" : Rectangle { width: 58px; border-radius: 12px; background: #00000080;
+                        Text { text: root.d-rating; color: #ffd166; font-size: 12px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; } }
+                    Text { text: root.d-meta; color: #e6e9ef; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                }
+                Text { vertical-stretch: 0; text: root.d-plot != "" ? root.d-plot : root.d-loading; color: #d5d9e1; font-size: 13px; wrap: word-wrap; height: root.d-series ? 36px : min(self.preferred-height, 120px); overflow: elide; }
+                if !root.d-series && root.d-cast != "" : Text { vertical-stretch: 0; text: "Cast  " + root.d-cast; color: #9aa3b2; font-size: 12px; wrap: word-wrap; max-height: 34px; overflow: elide; }
+                if !root.d-series && root.d-director != "" : Text { vertical-stretch: 0; text: "Director  " + root.d-director; color: #9aa3b2; font-size: 12px; overflow: elide; }
+                // buttons, then (series) the seasons, in one row that scrolls sideways
+                Flickable {
+                    height: 50px; vertical-stretch: 0;
+                    content-width: brow.preferred-width;
+                    brow := HorizontalLayout {
+                        alignment: start; spacing: 12px; padding-top: 2px; padding-bottom: 4px;
+                        if !root.d-series : PillButton { label: root.d-play-label; primary: true; icon: "play"; clicked => { root.play-movie(); } }
+                        if !root.d-series && root.d-can-restart : PillButton { label: "Start over"; icon: "restart"; clicked => { root.play-restart(); } }
+                        if root.d-series && root.d-continue != "" : PillButton { label: root.d-continue; primary: true; icon: "play"; clicked => { root.play-continue(); } }
+                        PillButton { label: root.d-fav ? "In My list" : "My list"; icon: root.d-fav ? "heart-on" : "heart"; clicked => { root.toggle-fav(); } }
+                        if root.d-series && root.seasons.length > 0 : Rectangle { width: 1px; background: #ffffff22; }
+                        for sn[i] in root.seasons : Rectangle {
+                            y: 4px; height: 36px; width: snt.preferred-width + 32px; border-radius: 18px;
+                            background: i == root.season-index ? #f3f4f6 : sna.pressed ? #ffffff2a : #ffffff14;
+                            snt := Text { text: sn; color: i == root.season-index ? #0b0e14 : #d0d5de; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                            sna := TouchArea { clicked => { root.select-season(i); } }
+                        }
+                    }
+                }
+                if root.d-series : ListView {
+                    vertical-stretch: 1;
+                    for e[i] in root.episodes : Rectangle {
+                        property <int> idx: i;
+                        init => { root.want-ep-image(idx); }
+                        changed idx => { root.want-ep-image(idx); }
+                        height: 104px;
+                        Rectangle {
+                            y: 4px; height: parent.height - 8px; border-radius: 12px;
+                            background: eta.pressed ? #1c2230 : #141924;
+                            border-width: 1px; border-color: e.up-next ? #f2f3f5 : #ffffff10;
+                            // still (16:9) with progress
+                            Rectangle {
+                                x: 8px; y: 8px; width: (parent.height - 16px) * 16 / 9; height: parent.height - 16px; border-radius: 8px; clip: true;
+                                background: @linear-gradient(160deg, #242c3d 0%, #141923 100%);
+                                Image { width: parent.width; height: parent.height; source: e.image; image-fit: cover; }
+                                if e.progress > 0 : Rectangle { x: 4px; width: parent.width - 8px; y: parent.height - 7px; height: 3px; border-radius: 2px; background: #00000099;
+                                    Rectangle { x: 0; width: parent.width * min(1, e.progress); border-radius: 2px; background: #f2f3f5; } }
+                            }
+                            VerticalLayout {
+                                x: 8px + (parent.height - 16px) * 16 / 9 + 14px; width: parent.width - self.x - 12px;
+                                padding-top: 10px; padding-bottom: 8px; spacing: 3px;
+                                HorizontalLayout { spacing: 8px; height: 20px;
+                                    if e.up-next : Rectangle { width: 64px; border-radius: 10px; background: #f2f3f5;
+                                        Text { text: "UP NEXT"; color: #0b0e14; font-size: 9px; font-weight: 900; letter-spacing: 1px; horizontal-alignment: center; vertical-alignment: center; } }
+                                    Text { text: e.title; color: white; font-size: 14px; font-weight: 700; overflow: elide; vertical-alignment: center; }
+                                }
+                                if e.sub != "" : Text { text: e.sub; color: #7f8899; font-size: 11px; overflow: elide; }
+                                Text { text: e.plot; color: #b9c0cc; font-size: 12px; wrap: word-wrap; overflow: elide; vertical-stretch: 1; }
+                            }
+                        }
+                        eta := TouchArea { clicked => { root.play-episode(i); } }
+                    }
+                }
+                if !root.d-series : Rectangle { vertical-stretch: 1; }
+                if root.d-series && root.episodes.length == 0 : Text { vertical-stretch: 0; text: root.d-loading; color: #8b93a3; font-size: 13px; }
+            }
+        }
+        RoundButton { x: root.left-inset + 16px; y: root.top-inset + 12px; icon: "M15 5 L8 12 L15 19"; clicked => { root.screen = "main"; } }
+    }
+
+    // ------------------------------------------------------------------ player (tap for controls)
+    if root.screen == "player" : Rectangle {
+        TouchArea { clicked => { root.controls = !root.controls; } }
+        if root.p-buffering && !root.controls : Text { text: "Loading…"; color: white; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; }
+        if root.controls && !root.tracks-open : Rectangle {
+            Rectangle { height: 96px; y: 0; background: @linear-gradient(180deg, #000000b0 0%, #00000000 100%); }
+            Rectangle { height: 120px; y: parent.height - 120px; background: @linear-gradient(0deg, #000000b0 0%, #00000000 100%); }
+            HorizontalLayout {
+                y: root.top-inset + 12px; height: 48px; padding-left: root.left-inset + 16px; padding-right: root.right-inset + 16px; spacing: 12px;
+                RoundButton { icon: "M15 5 L8 12 L15 19"; clicked => { root.stop(); } }
+                VerticalLayout {
+                    alignment: center;
+                    Text { text: root.playing; color: white; font-size: 16px; font-weight: 700; overflow: elide; }
+                    if root.playing-sub != "" : Text { text: root.playing-sub; color: #c9cfda; font-size: 12px; overflow: elide; }
+                }
+                if root.p-has-next : RoundButton { icon: "M5 5 L15 12 L5 19 Z M18 5 L18 19"; clicked => { root.play-next(); } }
+                if root.p-live : RoundButton { icon: "M4 5 L20 5 M4 10 L20 10 M4 15 L14 15 M4 20 L11 20"; clicked => { root.open-tracks(); root.ptab = "guide"; } }
+                if root.p-live : RoundButton { filled: root.p-fav; icon: "M12 20 L4.6 12.6 A4.4 4.4 0 0 1 12 6.4 A4.4 4.4 0 0 1 19.4 12.6 Z"; clicked => { root.toggle-fav(); } }
+                RoundButton { icon: "M3 6 L21 6 L21 18 L3 18 Z M6.5 14 L10.5 14 M13 14 L17.5 14 M6.5 10 L8.5 10 M11 10 L17.5 10"; clicked => { root.open-tracks(); } }
+            }
+            // centre: back 10 s · play/pause · forward 10 s
+            HorizontalLayout {
+                alignment: center; spacing: 40px;
+                y: (parent.height - 72px) / 2; height: 72px;
+                if !root.p-live : RoundButton { y: 8px; size: 56px; icon: "M12 4 A8 8 0 1 1 4.5 9.5 M12 4 L8.5 1 M12 4 L8.5 7"; label: "10"; clicked => { root.seek-by(-10); } }
+                RoundButton { size: 72px; filled: true; icon: root.p-paused ? "M8 5 L19 12 L8 19 Z" : "M6.5 5 L10 5 L10 19 L6.5 19 Z M14 5 L17.5 5 L17.5 19 L14 19 Z"; clicked => { root.toggle-pause(); } }
+                if !root.p-live : RoundButton { y: 8px; size: 56px; icon: "M12 4 A8 8 0 1 0 19.5 9.5 M12 4 L15.5 1 M12 4 L15.5 7"; label: "10"; clicked => { root.seek-by(10); } }
+            }
+            if !root.p-live && root.p-dur > 0 : HorizontalLayout {
+                y: parent.height - 64px - root.safe-area-insets.bottom; height: 40px;
+                padding-left: root.left-inset + 24px; padding-right: root.right-inset + 24px; spacing: 12px;
+                Text { text: root.fmt(root.p-pos); color: white; font-size: 13px; vertical-alignment: center; width: 56px; }
+                Slider { minimum: 0; maximum: root.p-dur; value: root.p-pos; released(v) => { root.seek-to(v); } }
+                Text { text: root.fmt(root.p-dur); color: white; font-size: 13px; vertical-alignment: center; width: 56px; horizontal-alignment: right; }
+            }
+            if root.p-live : Text { y: parent.height - 52px - root.safe-area-insets.bottom; x: root.left-inset + 24px; text: "● LIVE"; color: #ff5c5c; font-size: 13px; font-weight: 700; }
+        }
+        // subtitles & audio: full screen over the (dimmed) video, the PC panel's features in tabs
+        if root.tracks-open : Rectangle {
+            background: #0b0e14d9;
+            TouchArea { }
+            // header: tabs + close
+            HorizontalLayout {
+                y: root.top-inset + 10px; height: 44px;
+                padding-left: root.left-inset + 20px; padding-right: root.right-inset + 20px; spacing: 8px;
+                Text { text: root.ptab == "guide" ? "TV guide" : "Subtitles & audio"; color: white; font-size: 18px; font-weight: 800; vertical-alignment: center; }
+                Rectangle { width: 16px; }
+                if root.p-live : Pill { y: 5px; text: "Guide"; selected: root.ptab == "guide"; clicked => { root.ptab = "guide"; } }
+                Pill { y: 5px; text: "Subtitles"; selected: root.ptab == "subs"; clicked => { root.ptab = "subs"; } }
+                Pill { y: 5px; text: "Online"; selected: root.ptab == "online"; clicked => { root.ptab = "online"; root.online-open(); } }
+                Pill { y: 5px; text: "Audio"; selected: root.ptab == "audio"; clicked => { root.ptab = "audio"; } }
+                Pill { y: 5px; text: "Style"; selected: root.ptab == "style"; clicked => { root.ptab = "style"; } }
+                Rectangle { }
+                Rectangle {
+                    width: 44px; height: 44px; border-radius: 22px; background: xta.pressed ? #ffffff30 : #ffffff14;
+                    Path { width: 16px; height: 16px; viewbox-width: 24; viewbox-height: 24; commands: "M5 5 L19 19 M19 5 L5 19"; stroke: white; stroke-width: 2.5px; }
+                    xta := TouchArea { clicked => { root.tracks-open = false; } }
+                }
+            }
+            if root.sub-status != "" : Text {
+                x: root.left-inset + 20px; y: root.top-inset + 60px; width: parent.width - self.x - root.right-inset - 20px;
+                text: root.sub-status; color: #9aa3b2; font-size: 12px; overflow: elide;
+            }
+            body := Rectangle {
+                x: root.left-inset + 20px; y: root.top-inset + 82px;
+                width: parent.width - self.x - root.right-inset - 20px; height: parent.height - self.y - 12px;
+
+                // ---- built-in subtitles + delay
+                if root.ptab == "subs" : HorizontalLayout {
+                    spacing: 20px;
+                    ListView {
+                        for o[i] in root.sub-opts : Rectangle {
+                            height: 50px; border-radius: 10px;
+                            background: sota.pressed ? #ffffff24 : o.selected ? #ffffff26 : transparent;
+                            Text { x: 14px; y: o.sub == "" ? 15px : 7px; width: parent.width - 52px; text: o.label; color: o.selected ? #f2f3f5 : #e6e9ef; font-size: 15px; overflow: elide; font-weight: o.selected ? 700 : 400; }
+                            if o.sub != "" : Text { x: 14px; y: 28px; width: parent.width - 52px; text: o.sub; color: #7d8595; font-size: 11px; overflow: elide; }
+                            if o.selected : Path { x: parent.width - 34px; y: (parent.height - 20px) / 2; width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24; commands: "M5 12 L10 17 L19 7"; stroke: #f2f3f5; stroke-width: 2.5px; }
+                            sota := TouchArea { clicked => { root.pick-sub(i); } }
+                        }
+                    }
+                    VerticalLayout {
+                        width: 240px; spacing: 10px; alignment: start;
+                        Text { text: "DELAY"; color: #7d8595; font-size: 11px; font-weight: 700; }
+                        HorizontalLayout {
+                            spacing: 10px; height: 44px;
+                            Button { width: 64px; text: "−0.5"; clicked => { root.sub-delay(-0.5); } }
+                            Text { text: root.sub-delay-text; color: white; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; }
+                            Button { width: 64px; text: "+0.5"; clicked => { root.sub-delay(0.5); } }
+                        }
+                        Text { text: "Subtitles early? Press +. Late? Press −."; color: #7d8595; font-size: 11px; wrap: word-wrap; }
+                    }
+                }
+
+                // ---- online search
+                if root.ptab == "online" : VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px; height: 44px;
+                        LineEdit { text <=> root.sub-title; placeholder-text: "Title"; accepted => { root.sub-search(); } }
+                        if root.sub-is-ep : LineEdit { width: 70px; text <=> root.sub-season; placeholder-text: "S"; input-type: InputType.number; }
+                        if root.sub-is-ep : LineEdit { width: 70px; text <=> root.sub-episode; placeholder-text: "E"; input-type: InputType.number; }
+                        Button { width: 110px; text: root.sub-busy ? "Searching…" : "Search"; primary: true; enabled: !root.sub-busy; clicked => { root.sub-search(); } }
+                    }
+                    Flickable {
+                        height: 40px; content-width: lrow.preferred-width;
+                        lrow := HorizontalLayout {
+                            spacing: 6px; padding-top: 3px; padding-bottom: 3px;
+                            for l[i] in root.sub-langs : Pill { text: l.order > 0 ? l.order + "  " + l.name : l.name; selected: l.order > 0; clicked => { root.sub-lang-toggle(i); } }
+                        }
+                    }
+                    Flickable {
+                        height: 40px; content-width: prow.preferred-width;
+                        prow := HorizontalLayout {
+                            spacing: 6px; padding-top: 3px; padding-bottom: 3px;
+                            for p in root.sub-providers : Pill { text: p.name + "  " + p.count; selected: root.sub-filter == p.name; clicked => { root.sub-set-filter(p.name); } }
+                            Rectangle { width: 16px; }
+                            Pill { text: "Best match"; selected: root.sub-sort == "best"; clicked => { root.sub-set-sort("best"); } }
+                            Pill { text: "Popular"; selected: root.sub-sort == "popular"; clicked => { root.sub-set-sort("popular"); } }
+                        }
+                    }
+                    ListView {
+                        for r[i] in root.sub-results : Rectangle {
+                            height: r.header != "" ? 84px : 54px;
+                            if r.header != "" : Text { x: 4px; y: 10px; text: r.header; color: #7d8595; font-size: 11px; font-weight: 700; }
+                            Rectangle {
+                                y: r.header != "" ? 32px : 2px; height: 50px; border-radius: 10px;
+                                background: rta.pressed ? #ffffff24 : #ffffff0a;
+                                Text { x: 14px; y: 7px; width: parent.width - 28px; text: r.release; color: #e6e9ef; font-size: 13px; overflow: elide; }
+                                Text { x: 14px; y: 28px; width: parent.width - 28px; text: r.extra; color: #7d8595; font-size: 11px; overflow: elide; }
+                                rta := TouchArea { clicked => { root.sub-pick(i); } }
+                            }
+                        }
+                    }
+                }
+
+                // ---- audio
+                if root.ptab == "guide" && root.p-epg.length == 0 : Text { text: root.p-epg-status; color: #9aa3b2; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                if root.ptab == "guide" : ListView {
+                    for g in root.p-epg : Rectangle {
+                        height: g.desc != "" ? 92px : 60px;
+                        Rectangle {
+                            y: 4px; height: parent.height - 8px; border-radius: 12px;
+                            background: g.now ? #ffffff1a : #ffffff08; border-width: 1px; border-color: g.now ? #ffffff40 : transparent;
+                            Text { x: 16px; y: 10px; width: 120px; text: g.time; color: g.now ? white : #9aa3b2; font-size: 13px; font-weight: 700; }
+                            if g.now : Rectangle { x: 16px; y: 34px; width: 52px; height: 18px; border-radius: 9px; background: #e5484d;
+                                Text { text: "NOW"; color: white; font-size: 9px; font-weight: 900; letter-spacing: 1px; horizontal-alignment: center; vertical-alignment: center; } }
+                            Text { x: 150px; y: 10px; width: parent.width - 166px; text: g.title; color: white; font-size: 15px; font-weight: 700; overflow: elide; }
+                            if g.desc != "" : Text { x: 150px; y: 34px; width: parent.width - 166px; height: 40px; text: g.desc; color: #b9c0cc; font-size: 12px; wrap: word-wrap; overflow: elide; }
+                            if g.now : Rectangle { x: 150px; y: parent.height - 10px; width: parent.width - 166px; height: 3px; border-radius: 2px; background: #ffffff1a;
+                                Rectangle { x: 0; width: parent.width * min(1, g.progress); border-radius: 2px; background: #f2f3f5; } }
+                        }
+                    }
+                }
+                if root.ptab == "audio" : ListView {
+                    for o[i] in root.audio-opts : Rectangle {
+                        height: 50px; border-radius: 10px;
+                        background: aota.pressed ? #ffffff24 : o.selected ? #ffffff26 : transparent;
+                        Text { x: 14px; y: o.sub == "" ? 15px : 7px; width: parent.width - 52px; text: o.label; color: o.selected ? #f2f3f5 : #e6e9ef; font-size: 15px; overflow: elide; font-weight: o.selected ? 700 : 400; }
+                        if o.sub != "" : Text { x: 14px; y: 28px; width: parent.width - 52px; text: o.sub; color: #7d8595; font-size: 11px; overflow: elide; }
+                        if o.selected : Path { x: parent.width - 34px; y: (parent.height - 20px) / 2; width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24; commands: "M5 12 L10 17 L19 7"; stroke: #f2f3f5; stroke-width: 2.5px; }
+                        aota := TouchArea { clicked => { root.pick-audio(i); } }
+                    }
+                }
+
+                // ---- style (saved; applied straight away)
+                if root.ptab == "style" : VerticalLayout {
+                    spacing: 14px; alignment: start;
+                    HorizontalLayout {
+                        spacing: 12px; height: 40px;
+                        Text { width: 120px; text: "Size"; color: #c3c9d4; font-size: 14px; vertical-alignment: center; }
+                        Slider { minimum: 0.5; maximum: 2.5; value: root.st-scale; released(v) => { root.set-style("scale", v); } }
+                        Text { width: 56px; text: round(root.st-scale * 100) + "%"; color: white; font-size: 13px; vertical-alignment: center; horizontal-alignment: right; }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px; height: 40px;
+                        Text { width: 120px; text: "Position"; color: #c3c9d4; font-size: 14px; vertical-alignment: center; }
+                        Slider { minimum: 50; maximum: 100; value: root.st-pos; released(v) => { root.set-style("pos", v); } }
+                        Text { width: 56px; text: root.st-pos >= 99.5 ? "Bottom" : round(root.st-pos) + ""; color: white; font-size: 13px; vertical-alignment: center; horizontal-alignment: right; }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px; height: 44px; alignment: start;
+                        Text { width: 120px; text: "Colour"; color: #c3c9d4; font-size: 14px; vertical-alignment: center; }
+                        for c[i] in [#FFFFFF, #FFE15C, #7DE3FF, #9CFF8A] : Rectangle {
+                            width: 40px; height: 40px; border-radius: 20px; background: c;
+                            border-width: root.st-color-index == i ? 3px : 1px; border-color: root.st-color-index == i ? #f2f3f5 : #ffffff40;
+                            TouchArea { clicked => { root.set-style("color", i); } }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px; height: 40px; alignment: start;
+                        Text { width: 120px; text: "Background"; color: #c3c9d4; font-size: 14px; vertical-alignment: center; }
+                        Pill { y: 3px; text: "Outline"; selected: !root.st-box; clicked => { root.set-style("box", 0); } }
+                        Pill { y: 3px; text: "Box"; selected: root.st-box; clicked => { root.set-style("box", 1); } }
+                    }
+                }
+            }
+        }
+    }
+
+    // "press back again" hint
+    if root.exit-armed : Rectangle {
+        x: (parent.width - 240px) / 2; y: parent.height - 72px - root.safe-area-insets.bottom; width: 240px; height: 40px; border-radius: 20px;
+        background: #2a303ce8;
+        Text { text: "Press back again to exit"; color: white; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+    }
     }
 }

@@ -16,11 +16,13 @@ const THUMB_H: u32 = 450;
 pub const BIG: &str = "big:";
 const BIG_W: u32 = 1280;
 const BIG_H: u32 = 720;
+const RETRY: Duration = Duration::from_secs(30);
 
 enum Slot {
     Pending,
     Ready(Image),
-    Failed,
+    /// failed at this time: asked again it is retried after `RETRY` (network blips, rate limits)
+    Failed(std::time::Instant),
 }
 
 thread_local! {
@@ -131,7 +133,7 @@ fn finish(url: String, buf: Option<SharedPixelBuffer<Rgba8Pixel>>) {
     CACHE.with(|c| {
         c.borrow_mut().insert(url.clone(), match &img {
             Some(i) => Slot::Ready(i.clone()),
-            None => Slot::Failed,
+            None => Slot::Failed(std::time::Instant::now()),
         })
     });
     if let Some(img) = img {
@@ -163,6 +165,10 @@ fn request(url: &str, low: bool) -> Option<Image> {
         let mut c = c.borrow_mut();
         match c.get(url) {
             Some(Slot::Ready(i)) => Err(Some(i.clone())),
+            Some(Slot::Failed(t)) if t.elapsed() >= RETRY => {
+                c.insert(url.to_string(), Slot::Pending);
+                Ok(())
+            }
             Some(_) => Err(None),
             None if low && QUEUE.get().map(|q| q.jobs.lock().unwrap().len() >= MAX_QUEUE).unwrap_or(true) => Err(None),
             None => {

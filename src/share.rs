@@ -35,7 +35,7 @@ pub fn parse(link: &str) -> Option<Payload> {
 
 /// QR code as an image: black modules on white, 4-module quiet zone.
 pub fn qr_image(text: &str, module_px: u32) -> Option<Image> {
-    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M).ok()?;
+    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L).ok()?;
     let n = code.width() as u32;
     let quiet = 4;
     let size = (n + 2 * quiet) * module_px;

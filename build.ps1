@@ -31,6 +31,11 @@ if ($Android) {
     if ($env:JAVA_HOME) { $env:PATH = "$env:JAVA_HOME\bin;$env:PATH" }
     if (-not (Test-Path "$PSScriptRoot\android\libs\arm64-v8a\libmpv.so")) { & "$PSScriptRoot\tools\fetch_libmpv_android.ps1" }
     $env:PATH = "$sdk\platform-tools;" + $env:PATH
+    # release APKs need a signing key: until there is a real one, sign with the local debug key
+    if ($Release -and -not $env:CARGO_APK_RELEASE_KEYSTORE) {
+        $env:CARGO_APK_RELEASE_KEYSTORE = "$env:USERPROFILE\.android\debug.keystore"
+        $env:CARGO_APK_RELEASE_KEYSTORE_PASSWORD = "android"
+    }
     $cmd = if ($Run) { "run" } else { "build" }
     cargo apk $cmd --lib @(if ($Release) { "--release" })
     exit $LASTEXITCODE

@@ -78,7 +78,7 @@ fn err(code: c_int) -> String {
 /// The UI renderer (femtovg) shares our GL context and leaves state behind
 /// (pixel-unpack settings, scissor/stencil, bound program/VAO...). mpv assumes
 /// defaults, so we reset the relevant bits before every mpv frame.
-struct GlReset {
+pub(crate) struct GlReset {
     pixel_storei: unsafe extern "system" fn(u32, i32),
     bind_buffer: unsafe extern "system" fn(u32, u32),
     disable: unsafe extern "system" fn(u32),
@@ -96,7 +96,7 @@ struct GlReset {
 
 /// GL state the UI renderer caches (Skia keeps its own idea of what is bound): saved before
 /// mpv draws and put back afterwards, so the UI does not draw with mpv's leftovers.
-struct GlSaved {
+pub(crate) struct GlSaved {
     ints: [i32; 8],
     viewport: [i32; 4],
     caps: [u8; 5],
@@ -114,7 +114,7 @@ const SAVED_INTS: [u32; 8] = [
 const SAVED_CAPS: [u32; 5] = [0x0C11, 0x0BE2, 0x0B90, 0x0B71, 0x0B44]; // scissor, blend, stencil, depth, cull
 
 impl GlReset {
-    fn load(gpa: &dyn Fn(&CStr) -> *const c_void) -> Option<Self> {
+    pub(crate) fn load(gpa: &dyn Fn(&CStr) -> *const c_void) -> Option<Self> {
         unsafe fn f<T>(gpa: &dyn Fn(&CStr) -> *const c_void, name: &CStr) -> Option<T> {
             let p = gpa(name);
             if p.is_null() { None } else { Some(std::mem::transmute_copy::<*const c_void, T>(&p)) }
@@ -138,7 +138,7 @@ impl GlReset {
         }
     }
 
-    unsafe fn apply(&self) {
+    pub(crate) unsafe fn apply(&self) {
         (self.bind_vertex_array)(0);
         (self.use_program)(0);
         (self.bind_buffer)(0x88EC, 0); // GL_PIXEL_UNPACK_BUFFER
@@ -158,7 +158,7 @@ impl GlReset {
         (self.bind_framebuffer)(0x8D40, 0); // GL_FRAMEBUFFER
     }
 
-    unsafe fn save(&self) -> GlSaved {
+    pub(crate) unsafe fn save(&self) -> GlSaved {
         let mut g = GlSaved { ints: [0; 8], viewport: [0; 4], caps: [0; 5] };
         for (i, p) in SAVED_INTS.iter().enumerate() {
             (self.get_integerv)(*p, &mut g.ints[i]);
@@ -170,7 +170,7 @@ impl GlReset {
         g
     }
 
-    unsafe fn restore(&self, g: &GlSaved) {
+    pub(crate) unsafe fn restore(&self, g: &GlSaved) {
         (self.bind_vertex_array)(g.ints[0] as u32);
         (self.use_program)(g.ints[1] as u32);
         (self.bind_buffer)(0x8892, g.ints[2] as u32);
