@@ -598,7 +598,7 @@
         var poster = it.icon || inf.movie_image || inf.cover;
         var people = (inf.director ? '<div class="d-people">Director: ' + esc(inf.director) + "</div>" : "") + (inf.cast || inf.actors ? '<div class="d-people">Cast: ' + esc(inf.cast || inf.actors) + "</div>" : "");
         $("details").innerHTML = (bg ? '<img class="d-bg" src="' + esc(bg) + '">' : "") + '<div class="d-shade"></div>' +
-            (poster ? '<img class="d-poster" src="' + esc(poster) + '" onerror="this.style.display='none'">' : "") +
+            (poster ? '<img class="d-poster" src="' + esc(poster) + '" onerror="this.style.display=\'none\'">' : "") +
             '<div class="d-body' + (poster ? " with-poster" : "") + '"><div class="chips"><span class="chip">' + (isSeries ? "SERIES" : "MOVIE") + "</span>" + (+(inf.rating || it.rating) > 0 ? '<span class="chip rate">★ ' + (+(inf.rating || it.rating)).toFixed(1) + "</span>" : "") +
             '<span class="meta">' + esc(meta.filter(function (x) { return x.charAt(0) !== "★"; }).join("  ·  ")) + "</span></div>" +
             '<div class="d-title">' + esc(clean(it.name)) + "</div>" +
