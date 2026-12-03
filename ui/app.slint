@@ -1981,7 +1981,7 @@ export component AppWindow inherits Window {
             drop-shadow-blur: 30px; drop-shadow-color: #00000090;
             dl := VerticalLayout { padding: 26px; spacing: 10px;
                 Text { text: "Update available"; color: white; font-size: 20px; font-weight: 800; }
-                Text { text: "Lumen " + root.update-version + " is ready to install (you have " + root.app-version + ").\nLumen will close, update and open again — it only takes a moment.";
+                Text { text: "Lumen v" + root.app-version + "  →  Lumen v" + root.update-version + "\nLumen will close and restart.";
                        color: #c9cfda; font-size: 13px; wrap: word-wrap; }
                 if root.update-error != "" : Text { text: "Update failed: " + root.update-error; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
                 HorizontalLayout { padding-top: 10px; spacing: 10px; alignment: end;
