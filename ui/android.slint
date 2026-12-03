@@ -1025,7 +1025,7 @@ export component AppWindow inherits Window {
                 if root.p-live : RoundButton { icon: "M4 5 L20 5 M4 10 L20 10 M4 15 L14 15 M4 20 L11 20"; clicked => { root.open-tracks(); root.ptab = "guide"; } }
                 if root.p-live : RoundButton { filled: root.p-fav; icon: "M12 20 L4.6 12.6 A4.4 4.4 0 0 1 12 6.4 A4.4 4.4 0 0 1 19.4 12.6 Z"; clicked => { root.toggle-fav(); } }
                 RoundButton { icon: "M2 16 A6 6 0 0 1 8 22 M2 12 A10 10 0 0 1 12 22 M2 8 L2 5 A2 2 0 0 1 4 3 L20 3 A2 2 0 0 1 22 5 L22 19 A2 2 0 0 1 20 21 L15 21"; clicked => { root.open-cast(); } }
-                RoundButton { icon: "M3 6 L21 6 L21 18 L3 18 Z M6.5 14 L10.5 14 M13 14 L17.5 14 M6.5 10 L8.5 10 M11 10 L17.5 10"; clicked => { root.open-tracks(); } }
+                if !root.p-live : RoundButton { icon: "M3 6 L21 6 L21 18 L3 18 Z M6.5 14 L10.5 14 M13 14 L17.5 14 M6.5 10 L8.5 10 M11 10 L17.5 10"; clicked => { root.open-tracks(); } }
             }
             // centre: back 10 s · play/pause · forward 10 s
             HorizontalLayout {
@@ -1055,10 +1055,10 @@ export component AppWindow inherits Window {
                 Text { text: root.ptab == "guide" ? "TV guide" : "Subtitles & audio"; color: white; font-size: 18px; font-weight: 800; vertical-alignment: center; }
                 Rectangle { width: 16px; }
                 if root.p-live : Pill { y: 5px; text: "Guide"; selected: root.ptab == "guide"; clicked => { root.ptab = "guide"; } }
-                Pill { y: 5px; text: "Subtitles"; selected: root.ptab == "subs"; clicked => { root.ptab = "subs"; } }
-                Pill { y: 5px; text: "Online"; selected: root.ptab == "online"; clicked => { root.ptab = "online"; root.online-open(); } }
+                if !root.p-live : Pill { y: 5px; text: "Subtitles"; selected: root.ptab == "subs"; clicked => { root.ptab = "subs"; } }
+                if !root.p-live : Pill { y: 5px; text: "Online"; selected: root.ptab == "online"; clicked => { root.ptab = "online"; root.online-open(); } }
                 Pill { y: 5px; text: "Audio"; selected: root.ptab == "audio"; clicked => { root.ptab = "audio"; } }
-                Pill { y: 5px; text: "Style"; selected: root.ptab == "style"; clicked => { root.ptab = "style"; } }
+                if !root.p-live : Pill { y: 5px; text: "Style"; selected: root.ptab == "style"; clicked => { root.ptab = "style"; } }
                 Rectangle { }
                 Rectangle {
                     width: 44px; height: 44px; border-radius: 22px; background: xta.pressed ? #ffffff30 : #ffffff14;

@@ -1205,13 +1205,20 @@ fn play(ui: &AppWindow, item: &Item, title: &str, sub: &str) {
 }
 
 fn keep_awake(on: bool) {
-    // AndroidApp::set_window_flags takes a lock the Slint event loop holds while it runs our callbacks:
-    // called from play() it froze the app (ANR). From another thread it waits only until the event is done.
-    use slint::android::android_activity::WindowManagerFlags as F;
-    if let Some(a) = APP.with(|a| a.borrow().clone()) {
-        std::thread::spawn(move || {
-            if on { a.set_window_flags(F::KEEP_SCREEN_ON, F::empty()) } else { a.set_window_flags(F::empty(), F::KEEP_SCREEN_ON) }
-        });
+    // Not AndroidApp::set_window_flags: it takes a lock that the event loop holds while it runs our
+    // callbacks (froze play()), and from another thread it deadlocked with the back button / focus change.
+    // ANativeActivity_setWindowFlags only posts a message to the UI thread. NativeActivity keeps its
+    // native handle (a struct that starts with the ANativeActivity) in the long field mNativeHandle.
+    extern "C" {
+        fn ANativeActivity_setWindowFlags(activity: *mut std::ffi::c_void, add: u32, remove: u32);
+    }
+    const KEEP_SCREEN_ON: u32 = 0x80;
+    let handle = with_activity(|env, act| env.get_field(act, "mNativeHandle", "J")?.j()).unwrap_or(0);
+    if handle != 0 {
+        let (add, remove) = if on { (KEEP_SCREEN_ON, 0) } else { (0, KEEP_SCREEN_ON) };
+        unsafe { ANativeActivity_setWindowFlags(handle as *mut std::ffi::c_void, add, remove) };
+    } else {
+        log("keep_awake: no native activity handle");
     }
 }
 
