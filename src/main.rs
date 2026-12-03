@@ -2823,11 +2823,31 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(r) = with(|s| s.update.clone()) else { return };
             ui.set_update_busy(true);
             ui.set_update_error("".into());
-            bg(&ui, move || update::download_and_run(&r), |ui, res| match res {
-                Ok(()) => {
-                    // the installer closes and restarts Lumen; leave now so it can replace the files
+            ui.set_update_status("Downloading…".into());
+            let wp = ui.as_weak();
+            let progress = move |pct: u8| {
+                let _ = wp.upgrade_in_event_loop(move |ui| ui.set_update_status(format!("Downloading {pct}%").into()));
+            };
+            bg(&ui, move || update::download(&r, progress), |ui, res| match res {
+                Ok(path) => {
+                    // leave cleanly: hide the window, stop playback, then hand over to the installer
+                    // (it waits for Lumen to close, replaces the files and opens the new version)
+                    ui.set_update_status("Installing…".into());
                     save_progress(true);
-                    std::process::exit(0);
+                    let _ = ui.hide();
+                    MPV.with(|m| {
+                        if let Some(m) = m.borrow().as_ref() {
+                            let _ = m.command(&["stop"]);
+                        }
+                    });
+                    if let Err(e) = update::run(&path) {
+                        let _ = ui.show();
+                        ui.set_update_busy(false);
+                        ui.set_update_error(e.clone().into());
+                        ui.set_status(format!("Update failed: {e}").into());
+                        return;
+                    }
+                    let _ = slint::quit_event_loop();
                 }
                 Err(e) => {
                     ui.set_update_busy(false);

@@ -53,20 +53,44 @@ pub fn check() -> Option<Release> {
     Some(Release { version: tag.trim_start_matches('v').to_string(), url: asset })
 }
 
-/// Download the installer to %TEMP% and start it silently. The caller quits the app afterwards.
-pub fn download_and_run(r: &Release) -> Result<(), String> {
-    let mut resp = agent(600).get(&r.url).call().map_err(|e| e.to_string())?;
-    let bytes = resp.body_mut().with_config().limit(300 * 1024 * 1024).read_to_vec().map_err(|e| e.to_string())?;
+/// Download the installer to %TEMP%; `progress` gets 0..=100 as it comes in.
+pub fn download(r: &Release, progress: impl Fn(u8)) -> Result<std::path::PathBuf, String> {
+    use std::io::Read;
+    let resp = agent(600).get(&r.url).call().map_err(|e| e.to_string())?;
+    let total: u64 = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut reader = resp.into_body().into_with_config().limit(300 * 1024 * 1024).reader();
+    let mut bytes: Vec<u8> = Vec::with_capacity(total as usize);
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut last = 255u8;
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+        if total > 0 {
+            let pct = ((bytes.len() as u64 * 100) / total).min(100) as u8;
+            if pct != last {
+                last = pct;
+                progress(pct);
+            }
+        }
+    }
     if bytes.len() < 1024 * 1024 || !bytes.starts_with(b"MZ") {
         return Err("the download is not a valid installer".into());
     }
     let path = std::env::temp_dir().join(format!("Lumen-Setup-{}.exe", r.version));
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-    std::process::Command::new(&path)
+    Ok(path)
+}
+
+/// Start the downloaded installer silently; it waits for Lumen to close, then opens it again.
+pub fn run(path: &std::path::Path) -> Result<(), String> {
+    std::process::Command::new(path)
         .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"])
         .spawn()
-        .map_err(|e| e.to_string())?;
-    Ok(())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

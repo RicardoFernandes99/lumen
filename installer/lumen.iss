@@ -7,7 +7,7 @@
 ; Settings, watch history and caches live in %APPDATA% / %LOCALAPPDATA%\lumen and are kept on uninstall.
 
 #define AppName "Lumen"
-#define AppVersion "0.1.5"
+#define AppVersion "0.1.6"
 #define AppExe "lumen.exe"
 
 [Setup]
@@ -29,7 +29,8 @@ SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
-CloseApplications=force
+; Lumen is closed by the [Code] below: Windows' own "close applications" waited on a frozen Lumen
+CloseApplications=no
 RestartApplications=no
 
 [Tasks]
@@ -49,3 +50,28 @@ Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 Filename: "{app}\{#AppExe}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent
 ; updates run silently: start Lumen again when they finish
 Filename: "{app}\{#AppExe}"; Flags: nowait; Check: WizardSilent
+
+[Code]
+// Close any running Lumen before files are replaced: ask it to close, give it a moment, then end it.
+// (An update hides Lumen and quits it before the installer starts, so normally there is nothing left.)
+procedure CloseLumen();
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Sleep(1500);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Sleep(300);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  CloseLumen();
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  CloseLumen();
+  Result := True;
+end;

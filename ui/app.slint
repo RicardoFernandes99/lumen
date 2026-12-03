@@ -867,7 +867,7 @@ export component AppWindow inherits Window {
                     if root.update-version != "" : Rectangle {
                         y: 22px; height: 28px; width: upt.preferred-width + 24px; border-radius: 14px;
                         background: upa.has-hover ? white : #e9ebef;
-                        upt := Text { text: root.update-busy ? "Updating…" : "Update " + root.update-version; color: #0b0e14; font-size: 11px; font-weight: 800;
+                        upt := Text { text: root.update-busy ? root.update-status : "Update " + root.update-version; color: #0b0e14; font-size: 11px; font-weight: 800;
                                       horizontal-alignment: center; vertical-alignment: center; }
                         upa := TouchArea { enabled: !root.update-busy; clicked => { root.install-update(); } mouse-cursor: pointer; }
                     }
@@ -1986,7 +1986,7 @@ export component AppWindow inherits Window {
                 if root.update-error != "" : Text { text: "Update failed: " + root.update-error; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
                 HorizontalLayout { padding-top: 10px; spacing: 10px; alignment: end;
                     IconButton { label: "Not now"; clicked => { if !root.update-busy { root.update-prompt = false; } } }
-                    IconButton { label: root.update-busy ? "Updating…" : "Update now"; primary: true; clicked => { if !root.update-busy { root.install-update(); } } }
+                    IconButton { label: root.update-busy ? root.update-status : "Update now"; primary: true; clicked => { if !root.update-busy { root.install-update(); } } }
                 }
             }
         }
