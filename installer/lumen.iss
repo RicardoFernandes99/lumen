@@ -7,7 +7,7 @@
 ; Settings, watch history and caches live in %APPDATA% / %LOCALAPPDATA%\lumen and are kept on uninstall.
 
 #define AppName "Lumen"
-#define AppVersion "0.1.7"
+#define AppVersion "0.1.8"
 #define AppExe "lumen.exe"
 
 [Setup]
@@ -64,9 +64,24 @@ begin
   Sleep(300);
 end;
 
+// A Lumen that is stuck while closing (0.1.5's update froze it inside the graphics driver) can't be
+// ended, and keeps its files locked. Windows still lets in-use files be renamed: move them aside so
+// the new ones can be copied in. The .old files are removed by the next install (or after a reboot).
+procedure MoveAside(const Name: String);
+var
+  Path: String;
+begin
+  Path := ExpandConstant('{app}\' + Name);
+  DeleteFile(Path + '.old');
+  if FileExists(Path) and not DeleteFile(Path) then
+    RenameFile(Path, Path + '.old');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   CloseLumen();
+  MoveAside('{#AppExe}');
+  MoveAside('libmpv-2.dll');
   Result := '';
 end;
 
@@ -75,3 +90,6 @@ begin
   CloseLumen();
   Result := True;
 end;
+
+[UninstallDelete]
+Type: files; Name: "{app}\*.old"
