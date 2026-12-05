@@ -4,13 +4,17 @@
 // talks to it on the channel CHANNEL; the TV fetches and plays the stream itself with AVPlay.
 //
 // Phone -> TV (event "lumen", data = JSON):
-//   {cmd:"login", server, username, password}   the TV keeps the account (first start)
+//   {cmd:"login", server, username, password, os_key, subdl_key, langs, lang_table, auto_subs}
+//       the TV keeps the account and subtitle settings, and finds subtitles itself like the PC/phone
 //   {cmd:"play", url, title, sub, start (s), live (bool), id}
 //   {cmd:"pause"} {cmd:"resume"} {cmd:"toggle"} {cmd:"seek", t (s)} {cmd:"seekby", d (s)}
-//   {cmd:"stop"} {cmd:"audio", index} {cmd:"subs", index (-1 = off)} {cmd:"hello", name} {cmd:"state"}
+//   {cmd:"stop"} {cmd:"audio", index} {cmd:"subs", index (-1 = off, 1000+ = downloaded)} {cmd:"hello", name} {cmd:"state"}
+//   {cmd:"subdelay", d} {cmd:"subquery", title, year, tmdb, season, episode}
+//   {cmd:"subsearch", title, season, episode} {cmd:"subpick", index} {cmd:"sublangs", langs}
 // TV -> phone (event "state", broadcast, data = JSON):
 //   {state:"idle"|"loading"|"playing"|"paused"|"ended"|"error", pos, dur, title, sub, id, live,
-//    audio:[{index,label}], subs:[{index,label}], error}
+//    audio:[{index,label}], subs:[{index,label}], sub_sel, delay, sub_status, sub_busy,
+//    online:[{provider,lang,release,downloads,hi}], error}
 // ES5 only: older Tizen (3.0, 2017) web engines.
 (function () {
     "use strict";
@@ -632,12 +636,42 @@
         $("fill").style.width = dur > 0 ? (100 * pos / dur) + "%" : "0";
         $("pos").textContent = fmt(pos);
         $("dur").textContent = fmt(dur);
-        $("osd-hint").textContent = cur.live ? "Up / down: change channel   ·   Back: leave" : "Left / right: skip   ·   OK: pause   ·   Back: leave";
+        $("osd-hint").textContent = cur.live ? "Up / down: change channel   ·   OK: buttons   ·   Back: hide" : "Left / right: skip   ·   Down: buttons   ·   Back: hide";
     }
-    function osd(on) {
+    // controls: the seek bar (left/right seek) and a row of buttons below it (Down to reach them)
+    var osdFocus = "bar"; // "bar" | "play" | "subs"
+    function osdOn() { return !$("osd").classList.contains("hidden"); }
+    function osdPaint() {
+        if (cur && (cur.live || !(dur > 0)) && osdFocus === "bar") osdFocus = "play";
+        $("bar").className = osdFocus === "bar" ? "on" : "";
+        $("ob-play").className = "obtn" + (osdFocus === "play" ? " on" : "");
+        $("ob-subs").className = "obtn wide" + (osdFocus === "subs" ? " on" : "");
+        $("ob-play-ic").setAttribute("d", st === "paused" ? "M8 5 L19 12 L8 19 Z" : "M6.5 5 L10 5 L10 19 L6.5 19 Z M14 5 L17.5 5 L17.5 19 L14 19 Z");
+    }
+    function osd(on, focusTo) {
+        if (focusTo) osdFocus = focusTo;
+        else if (on && !osdOn()) osdFocus = "bar";
         show("osd", on && !!cur);
+        osdPaint();
         clearTimeout(osdTimer);
-        if (on && st === "playing") osdTimer = setTimeout(function () { show("osd", false); }, 4000);
+        if (on && st === "playing") osdTimer = setTimeout(function () { show("osd", false); }, 6000);
+    }
+    function osdKey(k) {
+        var live = cur.live || !(dur > 0), btns = ["play", "subs"], bi = btns.indexOf(osdFocus);
+        switch (k) {
+            case 37: case 39:
+                if (osdFocus === "bar") seek(pos + (k === 39 ? 1 : -1) * (+settings.step || 10));
+                else osd(true, btns[Math.max(0, Math.min(btns.length - 1, bi + (k === 39 ? 1 : -1)))]);
+                return true;
+            case 40: if (osdFocus === "bar") { osd(true, "play"); return true; } if (live) zap(1); return true;
+            case 38: if (osdFocus !== "bar" && !live) { osd(true, "bar"); return true; } if (live) zap(-1); return true;
+            case 13:
+                if (osdFocus === "subs") openMenu();
+                else { pause(st === "playing"); osd(true, osdFocus); }
+                return true;
+            case 10009: show("osd", false); return true;
+        }
+        return false;
     }
     function saveProgress() {
         if (!cur || !cur.h || cur.live) return;
@@ -649,6 +683,7 @@
         try { av.stop(); av.close(); } catch (e) { /* not open */ }
         var wasPhone = fromPhone;
         cur = null; st = "idle"; pos = 0; dur = 0; fromPhone = false;
+        subsReset();
         show("osd", false); show("spin", false); show("idle", false);
         state();
         if (!acc) { showLogin(); return; }
@@ -664,6 +699,7 @@
         var url = phone ? h.url : streamUrl(h.kind, h.id, h.ext);
         cur = { h: phone ? null : h, title: h.title || clean(h.name), sub: h.sub || "", live: h.kind === "live" || !!h.live, id: h.id };
         st = "loading"; pos = start || 0; dur = 0;
+        subsReset(); subClock(pos);
         setScreen(null);
         show("idle", !!phone); show("spin", true); paint(); osd(true); state();
         log("play " + (cur.live ? "live " : "") + cur.title);
@@ -675,7 +711,7 @@
                 onbufferingstart: function () { show("spin", true); log("buffering"); },
                 onbufferingcomplete: function () { show("spin", false); },
                 oncurrentplaytime: function (ms) {
-                    pos = ms / 1000; paint();
+                    pos = ms / 1000; subClock(pos); paint();
                     if (Date.now() - lastSave > 20000) { lastSave = Date.now(); saveProgress(); }
                 },
                 onstreamcompleted: function () {
@@ -684,14 +720,21 @@
                     if (settings.autoplay && cur && cur.h && cur.h.kind === "episode" && det && det.seasons) { var nx = nextEpisode(cur.h.series_id); closePlayer(); if (nx && nx.resume === 0) { toast("Next episode"); playEpisode(nx.s, nx.i, 0); } return; }
                     closePlayer();
                 },
+                onsubtitlechange: function (duration, text) {
+                    if (!subTextSeen) { subTextSeen = true; log("subtitle text from the player: " + String(text).slice(0, 80) + " (shown: " + (subSel >= 0 && subSel < 1000) + ")"); }
+                    if (subSel < 0 || subSel >= 1000) return;
+                    subText(subClean(String(text || "")));
+                    clearTimeout(subTimer); subTimer = setTimeout(function () { subText(""); }, +duration || 3000);
+                },
                 onerror: function (e) { st = "error"; show("spin", false); toast("Can't play this: " + e); log("error " + e); state(String(e)); }
             });
             log("prepare");
             av.prepareAsync(function () {
                 log("prepared, duration " + av.getDuration());
                 dur = (av.getDuration() || 0) / 1000;
+                if (!cur.live) readFileTracks(url);
                 show("idle", false);
-                var go = function () { av.play(); st = "playing"; show("spin", false); paint(); osd(true); state(); };
+                var go = function () { av.play(); st = "playing"; subClock(pos); show("spin", false); paint(); osd(true); subsStart(); state(); };
                 if (!cur.live && start > 5 && dur > 0) av.seekTo(Math.floor(start * 1000), go, go); else go();
             }, function (e) { st = "error"; show("spin", false); toast("Can't open this stream"); log("prepare error " + e); state(String(e)); });
         } catch (e) {
@@ -701,12 +744,13 @@
     function seek(t) {
         if (!cur || cur.live || !(dur > 0)) return;
         t = Math.max(0, Math.min(dur - 2, t));
-        pos = t; paint(); osd(true);
+        pos = t; subClock(t); paint(); osd(true);
         try { av.seekTo(Math.floor(t * 1000), function () { state(); }, function () { /* ignore */ }); } catch (e) { /* not ready */ }
     }
     function pause(on) {
         if (!cur) return;
         try { if (on) { av.pause(); st = "paused"; } else { av.play(); st = "playing"; } } catch (e) { return; }
+        subClock(pos);
         osd(true); state();
         if (on) saveProgress();
     }
@@ -718,22 +762,509 @@
         playItem({ kind: "live", id: nx.id, name: nx.name, icon: nx.icon, title: nx.name }, 0);
     }
 
+    // ================================================================ subtitles
+    // AVPlay doesn't draw text subtitles: built-in tracks arrive through onsubtitlechange, and
+    // downloaded ones are parsed here; both go into #subtext. Online search and download work like
+    // the PC/phone (src/subs.rs): OpenSubtitles + SubDL, same ranking, zips unpacked, encodings fixed.
+    // When casting, the phone only shows this list and says what to pick.
+    // Track numbers: built-in = AVPlay's TEXT index, downloaded = 1000 + position in ext.
+    var subTextSeen = false, subManual = false, ext = [], subSel = -1, subDelay = 0, subTimer = null, clockPos = 0, clockAt = 0;
+    // {os, subdl: API keys, langs: [our codes, in order], table: [{code, name, os, subdl}], auto}
+    var subOpts = store("subopts") || {};
+    var subQ = null, online = null, subStatus = "", subBusy = false, menuSel = 0, menuRows = [];
+    function subTime(t) {
+        var m = /(?:(\d+):)?(\d{1,2}):(\d{1,2})[,.](\d{1,3})/.exec(t);
+        if (!m) return -1;
+        var frac = m[4].length === 2 ? +m[4] / 100 : m[4].length === 1 ? +m[4] / 10 : +m[4] / 1000;
+        return (+(m[1] || 0)) * 3600 + (+m[2]) * 60 + (+m[3]) + frac;
+    }
+    function subClean(t) { return t.replace(/\{[^}]*\}/g, "").replace(/\\N/gi, "\n").replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ").trim(); }
+    // SRT, WebVTT and ASS/SSA to [{s, e, t}] sorted by start
+    function parseSubs(text) {
+        var out = [], lines = String(text).replace(/^\uFEFF/, "").replace(/\r/g, "").split("\n");
+        if (/^\s*\[Script Info\]/i.test(text) || /\nDialogue:/.test(text)) {
+            lines.forEach(function (l) {
+                if (l.indexOf("Dialogue:") !== 0) return;
+                var f = l.slice(9).split(",");
+                if (f.length < 10) return;
+                var t = subClean(f.slice(9).join(","));
+                if (t) out.push({ s: subTime(f[1]), e: subTime(f[2]), t: t });
+            });
+        } else {
+            for (var i = 0; i < lines.length; i++) {
+                if (lines[i].indexOf("-->") < 0) continue;
+                var p = lines[i].split("-->"), s = subTime(p[0]), e = subTime(p[1]), body = [];
+                while (++i < lines.length && lines[i].trim() !== "") body.push(lines[i]);
+                var t2 = subClean(body.join("\n"));
+                if (s >= 0 && e >= 0 && t2) out.push({ s: s, e: e, t: t2 });
+            }
+        }
+        out.sort(function (a, b) { return a.s - b.s; });
+        return out;
+    }
+    function subText(t) {
+        var el = $("subtext");
+        if (el.textContent !== t) el.textContent = t;
+        el.className = $("osd").classList.contains("hidden") ? "" : "raised";
+    }
+    // downloaded subtitles follow a clock smoothed between AVPlay's position updates
+    function subTick() {
+        if (subSel < 1000 || !ext[subSel - 1000]) return;
+        var t = clockPos + (st === "playing" ? (Date.now() - clockAt) / 1000 : 0) - subDelay, cs = ext[subSel - 1000].cues, txt = [];
+        for (var i = 0; i < cs.length && cs[i].s <= t; i++) if (cs[i].e > t) txt.push(cs[i].t);
+        subText(txt.join("\n"));
+    }
+    function subClock(p) { clockPos = p; clockAt = Date.now(); }
+    function subsReset() {
+        fileTracks = null; ext = []; subSel = -1; subDelay = 0; subManual = false; online = null; subStatus = ""; subBusy = false; subQ = null;
+        clearInterval(subTimer); subTimer = null; subText(""); show("submenu", false);
+    }
+    function subsChanged() { state(); renderMenu(); }
+    function selectSub(i) {
+        subSel = i; subText("");
+        try {
+            if (i >= 0 && i < 1000) { av.setSilentSubtitle(false); av.setSelectTrack("TEXT", i); } else av.setSilentSubtitle(true);
+        } catch (e) { /* no stream */ }
+        clearInterval(subTimer); subTimer = i >= 1000 ? setInterval(subTick, 150) : null;
+        log("subs: selected " + i);
+        subsChanged();
+    }
+    function addExt(label, text) {
+        var cues = parseSubs(text);
+        if (!cues.length) { subStatus = "That subtitle file is empty"; subsChanged(); return; }
+        ext.push({ label: label, cues: cues });
+        subStatus = "Loaded: " + label;
+        selectSub(1000 + ext.length - 1);
+        toast("Subtitles: " + label);
+    }
+
+    // ---- languages (the table comes from the phone/PC: config.rs LANGUAGES)
+    function langRow(code) {
+        var t = subOpts.table || [], c = String(code || "").toLowerCase();
+        for (var i = 0; i < t.length; i++) if (t[i].code.toLowerCase() === c || t[i].os === c || t[i].subdl.toLowerCase() === c) return t[i];
+        return null;
+    }
+    // a provider's language code -> ours (config.rs lang_from_provider)
+    function fromProvider(p) {
+        var r = langRow(p);
+        if (r) return r.code;
+        var low = String(p || "").toLowerCase();
+        return low.indexOf("brazil") >= 0 ? "pt-BR" : low.indexOf("portug") >= 0 ? "pt-PT" : String(p || "");
+    }
+    // ISO 639-1/2 codes -> full names, as the PC shows them ("eng" -> "English")
+    var ISO = { "bu": "Bulgarian", "cz": "Czech", "gr": "Greek", "in": "Indonesian", "iw": "Hebrew", "jp": "Japanese", "kr": "Korean", "dk": "Danish", "se": "Swedish", "cn": "Chinese", "ua": "Ukrainian", "esa": "Spanish (Latin America)", "es-419": "Spanish (Latin America)", "fra-ca": "French (Canada)", "fr-ca": "French (Canada)", "pt-pt": "Portuguese", "en": "English", "eng": "English", "pt": "Portuguese", "por": "Portuguese", "pob": "Portuguese (Brazil)", "pb": "Portuguese (Brazil)", "es": "Spanish", "spa": "Spanish", "fr": "French", "fre": "French", "fra": "French", "de": "German", "ger": "German", "deu": "German", "it": "Italian", "ita": "Italian", "nl": "Dutch", "dut": "Dutch", "nld": "Dutch", "pl": "Polish", "pol": "Polish", "ro": "Romanian", "rum": "Romanian", "ron": "Romanian", "tr": "Turkish", "tur": "Turkish", "ru": "Russian", "rus": "Russian", "ar": "Arabic", "ara": "Arabic", "el": "Greek", "gre": "Greek", "ell": "Greek", "bg": "Bulgarian", "bul": "Bulgarian", "zh": "Chinese", "chi": "Chinese", "zho": "Chinese", "ja": "Japanese", "jpn": "Japanese", "ko": "Korean", "kor": "Korean", "cs": "Czech", "cze": "Czech", "ces": "Czech", "sk": "Slovak", "slo": "Slovak", "slk": "Slovak", "hu": "Hungarian", "hun": "Hungarian", "hr": "Croatian", "hrv": "Croatian", "sr": "Serbian", "srp": "Serbian", "sl": "Slovenian", "slv": "Slovenian", "bs": "Bosnian", "bos": "Bosnian", "mk": "Macedonian", "mac": "Macedonian", "mkd": "Macedonian", "sq": "Albanian", "alb": "Albanian", "sqi": "Albanian", "uk": "Ukrainian", "ukr": "Ukrainian", "he": "Hebrew", "heb": "Hebrew", "fa": "Persian", "per": "Persian", "fas": "Persian", "hi": "Hindi", "hin": "Hindi", "bn": "Bengali", "ben": "Bengali", "ta": "Tamil", "tam": "Tamil", "te": "Telugu", "tel": "Telugu", "ur": "Urdu", "urd": "Urdu", "th": "Thai", "tha": "Thai", "vi": "Vietnamese", "vie": "Vietnamese", "id": "Indonesian", "ind": "Indonesian", "ms": "Malay", "may": "Malay", "msa": "Malay", "tl": "Filipino", "fil": "Filipino", "tgl": "Filipino", "sv": "Swedish", "swe": "Swedish", "no": "Norwegian", "nor": "Norwegian", "nob": "Norwegian", "nno": "Norwegian", "da": "Danish", "dan": "Danish", "fi": "Finnish", "fin": "Finnish", "is": "Icelandic", "ice": "Icelandic", "isl": "Icelandic", "et": "Estonian", "est": "Estonian", "lv": "Latvian", "lav": "Latvian", "lt": "Lithuanian", "lit": "Lithuanian", "ca": "Catalan", "cat": "Catalan", "eu": "Basque", "baq": "Basque", "eus": "Basque", "gl": "Galician", "glg": "Galician", "cy": "Welsh", "wel": "Welsh", "cym": "Welsh", "ga": "Irish", "gle": "Irish", "ka": "Georgian", "geo": "Georgian", "kat": "Georgian", "hy": "Armenian", "arm": "Armenian", "hye": "Armenian", "az": "Azerbaijani", "aze": "Azerbaijani", "kk": "Kazakh", "kaz": "Kazakh", "af": "Afrikaans", "afr": "Afrikaans", "sw": "Swahili", "swa": "Swahili", "am": "Amharic", "amh": "Amharic", "mt": "Maltese", "mlt": "Maltese", "lb": "Luxembourgish", "ltz": "Luxembourgish", "ml": "Malayalam", "mal": "Malayalam", "kn": "Kannada", "kan": "Kannada", "mr": "Marathi", "mar": "Marathi", "pa": "Punjabi", "pan": "Punjabi", "gu": "Gujarati", "guj": "Gujarati", "ne": "Nepali", "nep": "Nepali", "si": "Sinhala", "sin": "Sinhala", "km": "Khmer", "khm": "Khmer", "lo": "Lao", "lao": "Lao", "my": "Burmese", "bur": "Burmese", "mya": "Burmese", "mn": "Mongolian", "mon": "Mongolian", "yue": "Cantonese", "cmn": "Mandarin", "la": "Latin", "lat": "Latin", "eo": "Esperanto", "epo": "Esperanto", "und": "Unknown", "mul": "Multiple", "zxx": "None", "qaa": "Original" };
+    // a track's or a result's language as a full name: our table first (pt-PT/pt-BR), then ISO codes
+    function langName(code) {
+        var r = langRow(code);
+        if (r) return r.name;
+        var c = String(code || "").toLowerCase().trim();
+        if (!c) return "Unknown";
+        var b = c.split(/[-_]/)[0], rest = c.slice(b.length + 1);
+        if (rest === "br" && (b === "pt" || b === "por")) return "Portuguese (Brazil)";
+        return ISO[c] || ISO[b] || code;
+    }
+    var THREE = { pt: "por pob", en: "eng", es: "spa", fr: "fre fra", de: "ger deu", it: "ita", nl: "dut nld", pl: "pol", ro: "rum ron", tr: "tur", ru: "rus", ar: "ara", el: "gre ell" };
+    var LANG_NAMES = { portuguese: "pt", "português": "pt", portugues: "pt", english: "en", spanish: "es", "español": "es", french: "fr", "français": "fr", german: "de", deutsch: "de", italian: "it", pb: "pt" };
+    // position of a built-in track's language ("por", "pt", "Portuguese"…) in the user's order, -1 = not wanted
+    function langRank(l) {
+        l = String(l || "").toLowerCase().trim();
+        var b0 = l.split(/[-_ (]/)[0];
+        if (LANG_NAMES[b0]) l = LANG_NAMES[b0]; else if (l.length > 3) l = b0;
+        var langs = subOpts.langs || [];
+        for (var i = 0; i < langs.length; i++) {
+            var full = langs[i].toLowerCase(), b = full.split("-")[0];
+            if (l === full || l === b || (" " + (THREE[b] || "") + " ").indexOf(" " + l + " ") >= 0) return i;
+        }
+        return -1;
+    }
+
+    // stream ready: a built-in track in the user's languages, else the best match online (if on).
+    // Streams often report their tracks only a few seconds in: look again for ~12 s first.
+    function subsStart(tries) {
+        tries = tries || 0;
+        if (!subOpts.auto || !cur || cur.live || subManual) { if (!tries && subSel < 0) try { av.setSilentSubtitle(true); } catch (e) { /* ignore */ } return; }
+        var best = null, br = 99, all = tracks("TEXT");
+        if (!tries) try { av.setSilentSubtitle(true); } catch (e) { /* ignore */ }
+        all.forEach(function (t) { var r = langRank(t.lang); if (r >= 0 && r < br) { br = r; best = t; } });
+        if (tries === 0) try { av.getTotalTrackInfo().forEach(function (t) { log("track " + t.type + " " + t.index + " " + t.extra_info); }); } catch (e) { /* ignore */ }
+        if (tries === 0 || best) log("subs: " + all.length + " built in [" + all.map(function (t) { return t.lang; }).join(",") + "] try " + tries);
+        if (best) { if (subSel !== best.index) selectSub(best.index); return; }
+        var token = cur;
+        if (tries < 6) setTimeout(function () { if (cur === token) subsStart(tries + 1); }, 2000);
+        else if (!ext.length && !subBusy && !online) searchOnline(null, true);
+    }
+    // what to look for (subs.rs Query): the phone/PC sends it with what it casts, the TV knows its own items
+    function query() {
+        if (subQ) return subQ;
+        if (!cur || cur.live) return null;
+        var h = cur.h || {}, t = h.kind === "episode" ? h.series_name || cur.title : h.name || cur.title, year = 0;
+        t = clean(String(t || "")).replace(/\bS\d{1,2}\s*E\d{1,3}\b.*$/i, "").replace(/\[[^\]]*\]/g, "").replace(/\((US|UK|MULTI|4K|HD|FHD|SD|VOSTFR|DUB|SUB)[^)]*\)/gi, "").trim();
+        var m = /[(\s.](19\d\d|20\d\d)\)?\s*$/.exec(t);
+        if (m) { year = +m[1]; t = t.slice(0, m.index); }
+        subQ = { title: t.replace(/[-:|\s]+$/, "").trim(), year: year || +h.year || 0, tmdb: h.tmdb || "", season: h.season || 0, episode: h.episode || 0 };
+        return subQ;
+    }
+
+    // ---- providers
+    function xhr(method, url, headers, body, binary, ok, fail) {
+        var x = new XMLHttpRequest(), shown = String(url).replace(/api_key=[^&]*/, "api_key=…");
+        log("http " + method + " " + shown);
+        x.open(method, url, true);
+        Object.keys(headers || {}).forEach(function (k) { x.setRequestHeader(k, headers[k]); });
+        if (binary) x.responseType = "arraybuffer";
+        x.timeout = 30000;
+        x.onload = function () {
+            log("http " + x.status + " " + shown + (binary ? "" : " " + String(x.responseText).slice(0, 300)));
+            if (binary) { if (x.status === 200) ok(x.response); else fail(httpErr(x.status)); return; }
+            var v = null; try { v = JSON.parse(x.responseText); } catch (e) { /* not JSON */ }
+            if (x.status === 200 && v) ok(v); else fail((v && (v.message || v.error)) || httpErr(x.status));
+        };
+        x.onerror = x.ontimeout = function () { log("http failed (status " + x.status + ") " + shown); fail("no connection"); };
+        x.send(body || null);
+    }
+    function httpErr(c) { return c === 401 || c === 403 ? "API key refused" : c === 406 ? "daily download limit reached" : c === 429 ? "too many requests, wait a moment" : "HTTP " + c; }
+    function osHeaders(json) { var h = { "Api-Key": subOpts.os, "X-User-Agent": "lumen v0.1", Accept: "application/json" }; if (json) h["Content-Type"] = "application/json"; return h; }
+    function normTitle(t) { return String(t || "").toLowerCase().replace(/[^0-9a-z\u00c0-\u024f]/g, ""); }
+    function searchOS(q, done) {
+        var codes = [];
+        (subOpts.langs || []).forEach(function (c) { var r = langRow(c); if (r && codes.indexOf(r.os) < 0) codes.push(r.os); });
+        if (!codes.length) { done([]); return; }
+        codes.sort();
+        var ep = q.season > 0 && q.episode > 0, p = { languages: codes.join(",") };
+        if (q.tmdb) p[ep ? "parent_tmdb_id" : "tmdb_id"] = q.tmdb; else { p.query = q.title.toLowerCase(); if (q.year && !ep) p.year = q.year; }
+        if (ep) { p.season_number = q.season; p.episode_number = q.episode; }
+        var qs = Object.keys(p).sort().map(function (k) { return k + "=" + encodeURIComponent(p[k]); }).join("&");
+        xhr("GET", "https://api.opensubtitles.com/api/v1/subtitles?" + qs, osHeaders(false), null, false, function (v) {
+            var wanted = normTitle(q.title), out = [];
+            (v.data || []).forEach(function (d) {
+                var a = d.attributes || {}, f = (a.files || [])[0];
+                if (!f) return;
+                // title searches are fuzzy: keep only matching titles (subs.rs)
+                if (!q.tmdb && wanted) {
+                    var fd = a.feature_details || {}, got = normTitle(fd.parent_title || fd.title || "");
+                    if (got && got.indexOf(wanted) < 0 && !(wanted.indexOf(got) >= 0 && got.length * 10 >= wanted.length * 6)) return;
+                }
+                out.push({ provider: "OpenSubtitles", lang: fromProvider(a.language), release: a.release || f.file_name || "subtitle", dl: a.download_count || 0, hi: !!a.hearing_impaired, handle: String(f.file_id) });
+            });
+            done(out);
+        }, function (e) { done([], "OpenSubtitles: " + e); });
+    }
+    function searchSubDL(q, done) {
+        var codes = [];
+        (subOpts.langs || []).forEach(function (c) { var r = langRow(c); if (r && codes.indexOf(r.subdl) < 0) codes.push(r.subdl); });
+        if (!codes.length) { done([]); return; }
+        var ep = q.season > 0 && q.episode > 0;
+        var url = "https://api.subdl.com/api/v1/subtitles?api_key=" + encodeURIComponent(subOpts.subdl) + "&subs_per_page=30&languages=" + codes.join(",") + "&type=" + (ep ? "tv" : "movie");
+        if (q.tmdb) url += "&tmdb_id=" + q.tmdb; else { url += "&film_name=" + encodeURIComponent(q.title); if (q.year && !ep) url += "&year=" + q.year; }
+        if (ep) url += "&season_number=" + q.season + "&episode_number=" + q.episode;
+        xhr("GET", url, {}, null, false, function (v) {
+            done((v.subtitles || []).filter(function (s) { return s.url; }).map(function (s) {
+                return { provider: "SubDL", lang: fromProvider(s.language || s.lang), release: s.release_name || s.name || "subtitle", dl: 0, hi: !!s.hi, handle: s.url };
+            }));
+        }, function (e) {
+            if (/find/i.test(e)) done([]); else done([], "SubDL: " + e); // "can't find movie or tv" = no results
+        });
+    }
+    // q: null = what's playing; else {title, season, episode} typed on the phone
+    // auto: load the best result; beat (auto only): load it only if its language ranks better than that
+    function searchOnline(manual, auto, beat) {
+        var q = query();
+        if (!q) { subStatus = "Online subtitles are for movies and episodes."; subsChanged(); return; }
+        if (!subOpts.os && !subOpts.subdl) { subStatus = "No subtitle keys: connect the phone or PC once to bring them over."; subsChanged(); return; }
+        if (manual) {
+            var t = String(manual.title || "").trim();
+            if (t && t !== q.title) { q.tmdb = ""; var m = /[(\s.](19\d\d|20\d\d)\)?\s*$/.exec(t); q.year = m ? +m[1] : 0; if (m) t = t.slice(0, m.index).trim(); q.title = t; }
+            q.season = +manual.season || 0; q.episode = +manual.episode || 0;
+        }
+        log("subs search " + JSON.stringify(q) + " keys os=" + !!subOpts.os + " subdl=" + !!subOpts.subdl + " langs=" + (subOpts.langs || []).join(","));
+        var token = cur, left = 2, results = [], errors = [];
+        subBusy = true; subStatus = "Searching…"; online = []; subsChanged();
+        var fin = function (r, err) {
+            results = results.concat(r);
+            if (err) errors.push(err);
+            if (--left || cur !== token) return;
+            var prio = function (l) { var i = (subOpts.langs || []).indexOf(l); return i < 0 ? 99 : i; };
+            results.sort(function (a, b) { return prio(a.lang) - prio(b.lang) || (a.hi - b.hi) || (b.dl - a.dl); });
+            online = results; subBusy = false;
+            var per = [];
+            results.forEach(function (r) { var f = per.filter(function (p) { return p.l === r.lang; })[0]; if (f) f.n++; else per.push({ l: r.lang, n: 1 }); });
+            subStatus = results.length ? results.length + " found (" + per.map(function (p) { return p.l + ": " + p.n; }).join(", ") + ")" : "No subtitles found for these languages.";
+            if (errors.length) subStatus += "  ·  " + errors.join("  ·  ");
+            log("subs " + subStatus);
+            subsChanged();
+            if (auto && results.length && !subManual && (beat === undefined || prio(results[0].lang) < beat)) pickOnline(0, true);
+        };
+        if (subOpts.os) searchOS(q, fin); else fin([]);
+        if (subOpts.subdl) searchSubDL(q, fin); else fin([]);
+    }
+    function pickOnline(i, auto) {
+        var r = online && online[i], token = cur, q = query();
+        if (!r) return;
+        var label = langName(r.lang) + " · " + r.provider;
+        subBusy = true; subStatus = "Downloading " + label + "…"; subsChanged();
+        var fail = function (e) { if (cur !== token) return; subBusy = false; subStatus = e; subsChanged(); };
+        var got = function (buf) {
+            if (cur !== token) return;
+            subBusy = false;
+            try {
+                var bytes = new Uint8Array(buf);
+                if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 3 && bytes[3] === 4) bytes = fromZip(bytes, q);
+                if (!auto) subManual = true;
+                addExt(label, decodeText(bytes, r.lang));
+            } catch (e) { fail(String(e.message || e)); }
+        };
+        if (r.provider === "OpenSubtitles") {
+            xhr("POST", "https://api.opensubtitles.com/api/v1/download", osHeaders(true), JSON.stringify({ file_id: +r.handle }), false, function (v) {
+                if (!v.link) { fail("OpenSubtitles: " + (v.message || "download refused")); return; }
+                xhr("GET", v.link, {}, null, true, got, function (e) { fail("OpenSubtitles download: " + e); });
+            }, function (e) { fail("OpenSubtitles download: " + e); });
+        } else {
+            xhr("GET", /^http/.test(r.handle) ? r.handle : "https://dl.subdl.com" + r.handle, {}, null, true, got, function (e) { fail("SubDL download: " + e); });
+        }
+    }
+    // bytes -> text: BOM, UTF-8, else the usual legacy codepage for the language (subs.rs to_utf8)
+    function decodeText(b, lang) {
+        var dec = function (enc, x) { return new TextDecoder(enc).decode(x); };
+        if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return dec("utf-8", b.subarray(3));
+        if (b[0] === 0xff && b[1] === 0xfe) return dec("utf-16le", b.subarray(2));
+        if (b[0] === 0xfe && b[1] === 0xff) return dec("utf-16be", b.subarray(2));
+        try { return new TextDecoder("utf-8", { fatal: true }).decode(b); } catch (e) { /* not UTF-8 */ }
+        var base = String(lang || "").split("-")[0];
+        var cp = { ru: "windows-1251", uk: "windows-1251", bg: "windows-1251", el: "windows-1253", tr: "windows-1254", pl: "windows-1250", ro: "windows-1250", cs: "windows-1250", hu: "windows-1250", hr: "windows-1250", ar: "windows-1256", he: "windows-1255" }[base];
+        return dec(cp || "windows-1252", b);
+    }
+    // the subtitle file out of a zip, matching SxxEyy for episodes (subs.rs extract_from_zip)
+    function fromZip(b, q) {
+        var dv = new DataView(b.buffer, b.byteOffset, b.byteLength), eocd = -1;
+        for (var i = b.length - 22; i >= Math.max(0, b.length - 66000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+        if (eocd < 0) throw new Error("bad archive");
+        var n = dv.getUint16(eocd + 10, true), off = dv.getUint32(eocd + 16, true), best = null;
+        var ep = q && q.season > 0 && q.episode > 0, tag = ep ? new RegExp("s0*" + q.season + "[ ._-]*e0*" + q.episode + "\\b|\\b0*" + q.season + "x0*" + q.episode + "\\b", "i") : null;
+        for (var k = 0; k < n; k++) {
+            var method = dv.getUint16(off + 10, true), csize = dv.getUint32(off + 20, true), size = dv.getUint32(off + 24, true);
+            var nl = dv.getUint16(off + 28, true), xl = dv.getUint16(off + 30, true), cl = dv.getUint16(off + 32, true), lho = dv.getUint32(off + 42, true);
+            var name = new TextDecoder("utf-8").decode(b.subarray(off + 46, off + 46 + nl)), low = name.toLowerCase();
+            off += 46 + nl + xl + cl;
+            var es = /\.srt$/.test(low) ? 3 : /\.(ass|ssa)$/.test(low) ? 2 : /\.(vtt|sub)$/.test(low) ? 1 : 0;
+            if (!es || /\/$/.test(name)) continue;
+            var score = es + (tag && tag.test(low) ? 10 : 0);
+            if (!best || score > best.score || (score === best.score && size > best.size)) best = { score: score, size: size, method: method, csize: csize, lho: lho };
+        }
+        if (!best) throw new Error("archive has no subtitle file");
+        var start = best.lho + 30 + dv.getUint16(best.lho + 26, true) + dv.getUint16(best.lho + 28, true), data = b.subarray(start, start + best.csize);
+        if (best.method === 0) return data;
+        if (best.method === 8) return inflate(data);
+        throw new Error("unsupported archive");
+    }
+    // raw DEFLATE (RFC 1951) decoder
+    function inflate(src) {
+        var out = new Uint8Array(Math.max(1024, src.length * 4)), op = 0, bitbuf = 0, bitcnt = 0, ip = 0;
+        function need(n) { if (op + n > out.length) { var o = new Uint8Array(Math.max(out.length * 2, op + n)); o.set(out); out = o; } }
+        function bits(n) { while (bitcnt < n) { if (ip >= src.length) throw new Error("bad archive"); bitbuf |= src[ip++] << bitcnt; bitcnt += 8; } var v = bitbuf & ((1 << n) - 1); bitbuf >>>= n; bitcnt -= n; return v; }
+        function build(lens, n) { var count = new Uint16Array(16), sym = new Uint16Array(n), offs = new Uint16Array(16), i; for (i = 0; i < n; i++) count[lens[i]]++; count[0] = 0; for (i = 1; i < 16; i++) offs[i] = offs[i - 1] + count[i - 1]; for (i = 0; i < n; i++) if (lens[i]) sym[offs[lens[i]]++] = i; return { count: count, sym: sym }; }
+        function decode(h) { var code = 0, first = 0, index = 0; for (var len = 1; len < 16; len++) { code |= bits(1); var c = h.count[len]; if (code - c < first) return h.sym[index + (code - first)]; index += c; first += c; first <<= 1; code <<= 1; } throw new Error("bad archive"); }
+        var LB = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258], LE = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+        var DB = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577], DE = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+        var fixedL = null, fixedD = null, last;
+        do {
+            last = bits(1);
+            var type = bits(2), lh, dh, i;
+            if (type === 0) {
+                bitbuf = 0; bitcnt = 0;
+                var len = src[ip] | (src[ip + 1] << 8); ip += 4;
+                need(len); out.set(src.subarray(ip, ip + len), op); op += len; ip += len;
+                continue;
+            }
+            if (type === 1) {
+                if (!fixedL) { var l = new Uint8Array(288); for (i = 0; i < 144; i++) l[i] = 8; for (; i < 256; i++) l[i] = 9; for (; i < 280; i++) l[i] = 7; for (; i < 288; i++) l[i] = 8; fixedL = build(l, 288); var d = new Uint8Array(30); for (i = 0; i < 30; i++) d[i] = 5; fixedD = build(d, 30); }
+                lh = fixedL; dh = fixedD;
+            } else if (type === 2) {
+                var hl = bits(5) + 257, hd = bits(5) + 1, hc = bits(4) + 4, ORD = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15], cl = new Uint8Array(19);
+                for (i = 0; i < hc; i++) cl[ORD[i]] = bits(3);
+                var ch = build(cl, 19), lens = new Uint8Array(hl + hd);
+                for (i = 0; i < hl + hd;) {
+                    var sy = decode(ch);
+                    if (sy < 16) lens[i++] = sy;
+                    else { var rep = 0, val = 0; if (sy === 16) { val = lens[i - 1]; rep = 3 + bits(2); } else if (sy === 17) rep = 3 + bits(3); else rep = 11 + bits(7); while (rep--) lens[i++] = val; }
+                }
+                lh = build(lens.subarray(0, hl), hl); dh = build(lens.subarray(hl), hd);
+            } else throw new Error("bad archive");
+            for (;;) {
+                var s = decode(lh);
+                if (s < 256) { need(1); out[op++] = s; }
+                else if (s === 256) break;
+                else {
+                    s -= 257; var n = LB[s] + bits(LE[s]), ds = decode(dh), dist = DB[ds] + bits(DE[ds]);
+                    need(n); for (var j = 0; j < n; j++, op++) out[op] = out[op - dist];
+                }
+            }
+        } while (!last);
+        return out.subarray(0, op);
+    }
+
+    // ---- the subtitle panel (Up / Down in the player): built-in, downloaded, delay, online
+    var menuTab = "subs"; // "subs" | "online" | "audio"
+    function audioSel() {
+        try { var c = av.getCurrentStreamInfo(); for (var i = 0; i < c.length; i++) if (c[i].type === "AUDIO") return c[i].index; } catch (e) { /* no stream */ }
+        return -1;
+    }
+    function renderMenu() {
+        var el = $("submenu");
+        if (el.classList.contains("hidden")) return;
+        var vod = cur && !cur.live, tabs = vod ? ["subs", "online", "audio"] : ["subs", "audio"], names = { subs: "Subtitles", online: "Online", audio: "Audio" };
+        if (tabs.indexOf(menuTab) < 0) menuTab = "subs";
+        menuRows = [{ tabs: tabs }];
+        var h = '<div class="sm-h">Subtitles &amp; audio</div><div class="sm-tabs">' + tabs.map(function (t) {
+            return '<div class="sm-tab' + (t === menuTab ? " sel" : "") + (menuSel === 0 && t === menuTab ? " on" : "") + '">' + names[t] + "</div>";
+        }).join("") + "</div>";
+        var row = function (act, label, small, sel) { menuRows.push(act); return '<div class="sm-r' + (sel ? " sel" : "") + (menuRows.length - 1 === menuSel ? " on" : "") + '">' + esc(label) + (small ? "<small>" + esc(small) + "</small>" : "") + "</div>"; };
+        if (menuTab !== "audio" && subStatus) h += '<div class="sm-st">' + esc(subStatus) + "</div>";
+        if (menuTab === "subs") {
+            h += row({ sub: -1 }, "Off", "", subSel === -1);
+            tracks("TEXT").forEach(function (t) { h += row({ sub: t.index }, langName(t.label), "Built in", subSel === t.index); });
+            ext.forEach(function (x, i) { h += row({ sub: 1000 + i }, x.label, "Downloaded", subSel === 1000 + i); });
+            if (subSel >= 1000) h += row({ delay: true }, "Delay  " + (subDelay > 0 ? "+" : "") + subDelay.toFixed(1) + " s", "Left / right: -/+ 0.5 s  ·  subtitles early? press right", false);
+        } else if (menuTab === "online") {
+            h += row({ search: true }, subBusy ? "Searching…" : online ? "Search again" : "Search online", query() ? query().title + (query().season ? "  ·  S" + query().season + " E" + query().episode : "") : "", false);
+            (online || []).slice(0, 40).forEach(function (r, i) { h += row({ online: i }, r.release, langName(r.lang) + "  ·  " + r.provider + (r.dl ? "  ·  " + r.dl + " downloads" : "") + (r.hi ? "  ·  SDH" : ""), false); });
+        } else {
+            var as = audioSel();
+            tracks("AUDIO").forEach(function (t) { h += row({ audio: t.index }, langName(t.label), "", as === t.index); });
+        }
+        el.innerHTML = h;
+        if (menuSel >= menuRows.length) { menuSel = menuRows.length - 1; renderMenu(); return; }
+        var on = el.querySelector(".sm-r.on");
+        el.scrollTop = on ? Math.max(0, on.offsetTop - 400) : 0;
+    }
+    function openMenu() { menuSel = 0; menuTab = "subs"; show("submenu", true); show("osd", false); renderMenu(); }
+    function menuKey(k) {
+        var act = menuRows[menuSel] || {};
+        switch (k) {
+            case 38: menuSel = Math.max(0, menuSel - 1); break;
+            case 40: menuSel = Math.min(menuRows.length - 1, menuSel + 1); break;
+            case 37: case 39:
+                if (act.tabs) { var ti = act.tabs.indexOf(menuTab); menuTab = act.tabs[Math.max(0, Math.min(act.tabs.length - 1, ti + (k === 39 ? 1 : -1)))]; if (menuTab === "online" && !online && !subBusy) searchOnline(null, false); }
+                else if (act.delay) { subDelay += k === 39 ? 0.5 : -0.5; subTick(); state(); }
+                break;
+            case 13:
+                if (act.audio !== undefined) { try { av.setSelectTrack("AUDIO", act.audio); } catch (e) { /* ignore */ } state(); }
+                if (act.sub !== undefined) { subManual = true; selectSub(act.sub); }
+                else if (act.search) searchOnline(null, false);
+                else if (act.online !== undefined && !subBusy) pickOnline(act.online, false);
+                break;
+            case 10009: show("submenu", false); return;
+            default: return;
+        }
+        renderMenu();
+    }
+
     // ================================================================ cast channel (phone)
     var ws = null, retry = 0;
     function send(event, data) {
         if (ws && ws.readyState === 1) ws.send(JSON.stringify({ method: "ms.channel.emit", params: { event: event, data: JSON.stringify(data), to: "broadcast" } }));
     }
+    // Samsung's player lists at most 32 tracks (video + audio + subtitles), so a file with many
+    // subtitles loses the rest (often Portuguese). The file's own header (Matroska Tracks) lists them
+    // all, in the same order as the player's indexes: read it and offer every track.
+    var fileTracks = null; // [{index, type: "VIDEO"|"AUDIO"|"TEXT", lang, name, forced}]
+    function readFileTracks(url) {
+        var token = cur, x = new XMLHttpRequest();
+        x.open("GET", url, true);
+        x.setRequestHeader("Range", "bytes=0-1048575");
+        x.responseType = "arraybuffer";
+        x.timeout = 20000;
+        x.onload = function () {
+            if (cur !== token || (x.status !== 206 && x.status !== 200)) { log("file header: HTTP " + x.status); return; }
+            try { fileTracks = parseMkvTracks(new Uint8Array(x.response)); } catch (e) { log("file header: " + e); return; }
+            log("file header: " + (fileTracks ? fileTracks.length + " tracks: " + fileTracks.map(function (t) { return t.index + ":" + t.type + ":" + t.lang + (t.name ? "(" + t.name + ")" : ""); }).join(" ") : "no Matroska tracks"));
+            if (fileTracks) { subsChanged(); if (!subManual) subsStart(1); }
+        };
+        x.onerror = x.ontimeout = function () { log("file header: failed"); };
+        try { x.send(); } catch (e) { /* ignore */ }
+    }
+    function parseMkvTracks(b) {
+        var p = 0;
+        function vint(keepMarker) {
+            var first = b[p], len = 1, mask = 0x80;
+            while (len <= 8 && !(first & mask)) { len++; mask >>= 1; }
+            if (len > 8 || p + len > b.length) throw new Error("bad header");
+            var v = keepMarker ? first : first & (mask - 1), allOnes = (first & (mask - 1)) === mask - 1;
+            for (var i = 1; i < len; i++) { v = v * 256 + b[p + i]; if (b[p + i] !== 255) allOnes = false; }
+            p += len;
+            return keepMarker ? v : (allOnes ? -1 : v);
+        }
+        function str(s0, n) { var o = ""; for (var i = s0; i < s0 + n && b[i]; i++) o += String.fromCharCode(b[i]); try { return decodeURIComponent(escape(o)); } catch (e) { return o; } }
+        function uint(s0, n) { var v = 0; for (var i = s0; i < s0 + n; i++) v = v * 256 + b[i]; return v; }
+        if (vint(true) !== 0x1A45DFA3) return null; // not Matroska
+        var hs = vint(false); p += hs;
+        if (vint(true) !== 0x18538067) return null; // Segment
+        vint(false);
+        while (p < b.length - 8) {
+            var id = vint(true), size = vint(false), start = p;
+            if (id === 0x1654AE6B) { // Tracks
+                var end = size < 0 ? b.length : Math.min(b.length, start + size), out = [];
+                if (start + size > b.length) throw new Error("tracks past the first MB");
+                while (p < end) {
+                    var eid = vint(true), esz = vint(false), es = p;
+                    if (eid === 0xAE) { // TrackEntry
+                        var t = { index: out.length, type: "", lang: "eng", name: "", forced: false };
+                        while (p < es + esz) {
+                            var fid = vint(true), fsz = vint(false), fs = p;
+                            if (fid === 0x83) { var ty = uint(fs, fsz); t.type = ty === 1 ? "VIDEO" : ty === 2 ? "AUDIO" : ty === 0x11 ? "TEXT" : "OTHER"; }
+                            else if (fid === 0x22B59C) t.lang = str(fs, fsz);
+                            else if (fid === 0x22B59D) t.bcp = str(fs, fsz);
+                            else if (fid === 0x536E) t.name = str(fs, fsz);
+                            else if (fid === 0x55AA) t.forced = uint(fs, fsz) === 1;
+                            p = fs + fsz;
+                        }
+                        if (t.bcp) t.lang = t.bcp;
+                        out.push(t);
+                    }
+                    p = es + esz;
+                }
+                return out;
+            }
+            if (size < 0) return null;
+            p = start + size;
+        }
+        throw new Error("no tracks in the first MB");
+    }
+    // a track's name as the PC shows it, without the code: "English", "English (SDH)", "Portuguese (Forced)"
+    function trackLabel(lang, name, forced) {
+        var n = langName(lang), extra = String(name || "").trim();
+        if (extra && extra.toLowerCase() !== n.toLowerCase() && extra.toLowerCase() !== String(lang).toLowerCase()) n += " (" + extra + ")";
+        else if (forced) n += " (Forced)";
+        return n;
+    }
+    // every track of a kind: the player's list plus the ones only the file header has; for subtitles
+    // the user's languages first (in their order), then the rest in file order
     function tracks(kind) {
-        var out = [];
+        var out = [], seen = {};
         try {
             var all = av.getTotalTrackInfo();
             for (var i = 0; i < all.length; i++) {
                 if (all[i].type !== kind) continue;
                 var label = "";
-                try { var x = JSON.parse(all[i].extra_info); label = x.language || x.track_lang || ""; } catch (e) { /* not JSON */ }
-                out.push({ index: all[i].index, label: label || (kind === "AUDIO" ? "Audio " : "Subtitle ") + (out.length + 1) });
+                try { var x = JSON.parse(all[i].extra_info); label = String(x.language || x.track_lang || x.lang || "").trim(); } catch (e) { /* not JSON */ }
+                seen[all[i].index] = true;
+                out.push({ index: all[i].index, lang: label, label: label ? langName(label) : (kind === "AUDIO" ? "Audio " : "Subtitle ") + (out.length + 1) });
             }
         } catch (e) { /* no stream yet */ }
+        if (fileTracks) {
+            var byIdx = {};
+            out.forEach(function (t) { byIdx[t.index] = t; });
+            fileTracks.forEach(function (f) {
+                if (f.type !== kind) return;
+                var t = byIdx[f.index];
+                if (t) { t.lang = f.lang; t.label = trackLabel(f.lang, f.name, f.forced); }
+                else out.push({ index: f.index, lang: f.lang, label: trackLabel(f.lang, f.name, f.forced), hidden: true });
+            });
+        }
+        out.sort(function (a, b) { return a.index - b.index; });
+        if (kind === "TEXT") {
+            var rank = function (t) { var r = langRank(t.lang); return r < 0 ? 99 : r; };
+            out.sort(function (a, b) { return rank(a) - rank(b) || a.index - b.index; });
+        }
         return out;
     }
     function state(err) {
@@ -741,7 +1272,10 @@
         send("state", {
             state: st, pos: pos, dur: dur, error: err || "",
             title: cur ? cur.title : "", sub: cur ? cur.sub : "", id: cur ? cur.id : "", live: cur ? !!cur.live : false,
-            audio: playing ? tracks("AUDIO") : [], subs: playing ? tracks("TEXT") : []
+            audio: playing ? tracks("AUDIO").map(function (t) { return { index: t.index, label: langName(t.label) }; }) : [], sub_sel: subSel, delay: subDelay,
+            subs: playing ? tracks("TEXT").map(function (t) { return { index: t.index, label: langName(t.label) }; }).concat(ext.map(function (x, i) { return { index: 1000 + i, label: x.label + " (downloaded)" }; })) : [],
+            sub_status: subStatus, sub_busy: subBusy,
+            online: (online || []).slice(0, 60).map(function (r) { return { provider: r.provider, lang: r.lang, release: r.release, downloads: r.dl, hi: r.hi }; })
         });
     }
     function connect() {
@@ -767,6 +1301,7 @@
         switch (d.cmd) {
             case "hello": toast((d.name || "Phone") + " connected"); state(); break;
             case "login":
+                if (d.os_key !== undefined) { subOpts = { os: d.os_key || "", subdl: d.subdl_key || "", langs: d.langs || [], table: d.lang_table || [], auto: !!d.auto_subs }; store("subopts", subOpts); }
                 var a = { server: normServer(d.server), username: d.username, password: d.password };
                 if (!acc || acc.server !== a.server || acc.username !== a.username || acc.password !== a.password) {
                     signIn(a, function (ok) {
@@ -782,16 +1317,19 @@
             case "seekby": seek(pos + (+d.d || 0)); break;
             case "stop": closePlayer(); break;
             case "audio": try { av.setSelectTrack("AUDIO", d.index); toast("Audio changed"); } catch (e) { /* ignore */ } state(); break;
-            case "subs":
-                try { if (d.index < 0) av.setSilentSubtitle(true); else { av.setSilentSubtitle(false); av.setSelectTrack("TEXT", d.index); } } catch (e) { /* ignore */ }
-                state();
-                break;
+            case "subs": subManual = true; selectSub(+d.index); break;
+            case "subdelay": subDelay += +d.d || 0; subTick(); state(); renderMenu(); break;
+            case "subquery": subQ = { title: d.title || "", year: +d.year || 0, tmdb: d.tmdb || "", season: +d.season || 0, episode: +d.episode || 0 }; break;
+            // the phone as a remote for the online search: the TV searches and downloads
+            case "subsearch": searchOnline({ title: d.title, season: d.season, episode: d.episode }, false); break;
+            case "subpick": if (!subBusy) pickOnline(+d.index, false); break;
+            case "sublangs": subOpts.langs = d.langs || subOpts.langs; store("subopts", subOpts); searchOnline(null, false); break;
             case "state": state(); break;
         }
     }
 
     // ================================================================ remote keys
-    var KEYS = ["MediaPlayPause", "MediaPlay", "MediaPause", "MediaStop", "MediaFastForward", "MediaRewind", "ChannelUp", "ChannelDown"];
+    var KEYS = ["ColorF0Red", "ColorF3Blue", "MediaPlayPause", "MediaPlay", "MediaPause", "MediaStop", "MediaFastForward", "MediaRewind", "ChannelUp", "ChannelDown"];
     try { KEYS.forEach(function (k) { tizen.tvinputdevice.registerKey(k); }); } catch (e) { /* not on a TV */ }
     function enter() {
         var el = focused;
@@ -882,16 +1420,22 @@
             if (k === 13 || k === 65376 || k === 10009 || k === 65385) { document.activeElement.blur(); e.preventDefault(); }
             if (k !== 38 && k !== 40) return;
         }
+        if (cur && !$("submenu").classList.contains("hidden")) { menuKey(k); e.preventDefault(); return; }
+        if (cur && osdOn() && osdKey(k)) { e.preventDefault(); return; }
         if (cur) {
             switch (k) {
-                case 10252: case 13: pause(st === "playing"); break;
+                case 13: osd(true, "play"); break;
+                case 10252: pause(st === "playing"); break;
                 case 415: pause(false); break;
                 case 19: pause(true); break;
                 case 413: case 10009: closePlayer(); break;
                 case 417: case 39: seek(pos + (+settings.step || 10)); break;
                 case 412: case 37: seek(pos - (+settings.step || 10)); break;
-                case 427: case 38: if (cur.live) zap(-1); else osd(true); break;
-                case 428: case 40: if (cur.live) zap(1); else osd(true); break;
+                case 427: if (cur.live) zap(-1); break;
+                case 428: if (cur.live) zap(1); break;
+                case 38: if (cur.live) zap(-1); else osd(true, "bar"); break;
+                case 40: if (cur.live) zap(1); else osd(true, "play"); break;
+                case 403: case 406: openMenu(); break; // red / blue: subtitles (also on live)
             }
             e.preventDefault();
             return;

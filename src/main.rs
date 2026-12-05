@@ -708,6 +708,10 @@ fn play_with_ctx(ui: &AppWindow, item: Item, ctx: Option<SeriesCtx>) {
         let start = with(|s| s.resume_at);
         e.position = start;
         cast_send(cast::Cmd::Play { url, title: title.clone(), sub: sub.clone(), start, live: item.kind == Kind::Live, id: item.id.clone() });
+        if item.kind != Kind::Live {
+            let (t, year) = subs::clean_title(if item.kind == Kind::Episode { &title } else { &item.name });
+            cast_send(cast::Cmd::Subquery { title: t, year: year.or_else(|| item.year.parse().ok()).unwrap_or(0), tmdb: item.tmdb.clone(), season: item.season, episode: item.episode });
+        }
         CAST_ENTRY.with(|c| *c.borrow_mut() = Some(e));
         with(|s| s.ctx = ctx.clone());
         ui.set_c_title(title.into());
@@ -809,8 +813,9 @@ fn cast_poll(ui: &AppWindow) {
                 ui.set_cast_busy("".into());
                 ui.set_cast_open(false);
                 // the TV signs in with this account (first start, or a different account)
-                if let Some(a) = Config::load().account {
-                    cast_send(cast::Cmd::Login { server: a.server, username: a.username, password: a.password });
+                let cfg = Config::load();
+                if let Some(a) = cfg.account.clone() {
+                    cast_send(cast::Cmd::login(&cfg, a));
                 }
                 if CAST_PENDING.with(|p| p.replace(false)) && ui.get_screen() == "details" {
                     ui.invoke_details_play(false);

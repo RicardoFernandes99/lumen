@@ -213,8 +213,32 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 #bar { height: 8px; border-radius: 4px; background: #ffffff33; margin-top: 30px; }
 #fill { height: 8px; border-radius: 4px; background: #f2f3f5; width: 0; }
 #times { display: flex; justify-content: space-between; font-size: 22px; color: #c9cfda; margin-top: 12px; }
+#osd-btns { display: flex; margin-top: 26px; }
+.obtn { height: 72px; min-width: 72px; border-radius: 36px; background: #ffffff1f; display: flex; align-items: center; justify-content: center; margin-right: 18px; color: #fff; box-sizing: border-box; }
+.obtn.wide { padding: 0 32px 0 24px; font-size: 26px; font-weight: 700; }
+.obtn svg { width: 34px; height: 34px; }
+.obtn.wide svg { margin-right: 14px; }
+#ob-play path { fill: currentColor; }
+.obtn.on { background: #f2f3f5; color: #0b0e14; }
+#bar.on { box-shadow: 0 0 0 4px #f2f3f5; }
+#osd-hint { margin-top: 18px; }
+#submenu .sm-tabs { display: flex; margin-bottom: 18px; }
+#submenu .sm-tab { padding: 10px 26px; border-radius: 26px; font-size: 26px; margin-right: 10px; border: 2px solid #2a3142; }
+#submenu .sm-tab.sel { background: #ffffff26; border-color: transparent; font-weight: 700; }
+#submenu .sm-tab.on { background: #f2f3f5; color: #0b0e14; }
 #spin { position: absolute; left: 920px; top: 500px; width: 80px; height: 80px; border-radius: 50%; border: 8px solid #ffffff33; border-top-color: #fff; animation: r 1s linear infinite; box-sizing: border-box; }
 @keyframes r { to { transform: rotate(360deg); } }
+#subtext { position: absolute; left: 120px; right: 120px; bottom: 70px; text-align: center; font-size: 50px; line-height: 1.25; font-weight: 600; color: #fff; text-shadow: 0 0 6px #000, 2px 2px 3px #000, -2px -2px 3px #000, 2px -2px 3px #000, -2px 2px 3px #000; white-space: pre-line; pointer-events: none; z-index: 5; }
+#subtext.raised { bottom: 290px; }
+#submenu { position: absolute; top: 0; right: 0; bottom: 0; width: 760px; padding: 60px 50px; background: #0b0e14f0; box-sizing: border-box; overflow: hidden; z-index: 20; }
+#submenu .sm-h { font-size: 40px; font-weight: 800; margin-bottom: 10px; }
+#submenu .sm-st { font-size: 22px; color: #9aa3b2; min-height: 30px; margin-bottom: 14px; }
+#submenu .sm-sec { font-size: 20px; color: #7d8595; font-weight: 700; letter-spacing: 2px; margin: 20px 0 8px; }
+#submenu .sm-r { padding: 16px 24px; border-radius: 14px; font-size: 28px; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#submenu .sm-r small { display: block; font-size: 19px; color: #9aa3b2; }
+#submenu .sm-r.sel { box-shadow: inset 6px 0 0 #f2f3f5; font-weight: 700; }
+#submenu .sm-r.on { background: #f2f3f5; color: #0b0e14; }
+#submenu .sm-r.on small { color: #3b4250; }
 #toast { position: absolute; top: 60px; right: 80px; padding: 18px 30px; border-radius: 16px; background: #000000c8; font-size: 26px; z-index: 50; }
 
 /* filter pills (Pill): sort, then service / 4K */

@@ -84,6 +84,8 @@ thread_local! {
     // casting to a TV: the link, TVs found, what the TV plays (for the history), the poll timer
     static CAST: RefCell<Option<cast::Link>> = const { RefCell::new(None) };
     static CAST_TVS: RefCell<Vec<cast::Tv>> = const { RefCell::new(Vec::new()) };
+    /// the TV's last report (tracks for the subtitle sheet while casting)
+    static CAST_STATE: RefCell<cast::TvState> = RefCell::new(cast::TvState::default());
     static CAST_ENTRY: RefCell<Option<library::Entry>> = const { RefCell::new(None) };
     static CAST_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     static CAST_SAVED: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
@@ -428,6 +430,22 @@ fn set_style(ui: &AppWindow, what: &str, v: f32) {
 
 /// Built-in subtitle and audio lists + delay, from mpv.
 fn refresh_tracks(ui: &AppWindow) {
+    if ui.get_screen() == "cast" {
+        let s = CAST_STATE.with(|c| c.borrow().clone());
+        let mut subs = vec![Opt { label: "Off".into(), sub: "".into(), selected: s.sub_sel < 0, header: false }];
+        let mut sub_ids = vec![None];
+        for t in &s.subs {
+            subs.push(Opt { label: lang_label(&t.label).into(), sub: "".into(), selected: s.sub_sel == t.index, header: false });
+            sub_ids.push(Some(t.index));
+        }
+        let audio: Vec<Opt> = s.audio.iter().map(|t| Opt { label: lang_label(&t.label).into(), sub: "".into(), selected: false, header: false }).collect();
+        ui.set_sub_opts(ModelRc::from(Rc::new(VecModel::from(subs))));
+        ui.set_audio_opts(ModelRc::from(Rc::new(VecModel::from(audio))));
+        SUB_IDS.with(|x| *x.borrow_mut() = sub_ids);
+        AUD_IDS.with(|x| *x.borrow_mut() = s.audio.iter().map(|t| t.index).collect());
+        ui.set_sub_delay_text(format!("{:+.1} s", s.delay).into());
+        return;
+    }
     let tracks = read_tracks();
     let any_sub = tracks.iter().any(|t| t.kind == "sub" && t.selected);
     let mut subs = vec![Opt { label: "Off".into(), sub: "".into(), selected: !any_sub, header: false }];
@@ -497,6 +515,21 @@ fn online_open(ui: &AppWindow) {
 }
 
 fn sub_search(ui: &AppWindow, manual: bool) {
+    if ui.get_screen() == "cast" {
+        // the TV searches (with the same keys and logic); this is only the remote
+        if manual {
+            cast_send(cast::Cmd::Subsearch {
+                title: ui.get_sub_title().to_string(),
+                season: ui.get_sub_season().trim().parse().unwrap_or(0),
+                episode: ui.get_sub_episode().trim().parse().unwrap_or(0),
+            });
+        } else if CAST_STATE.with(|c| c.borrow().online.is_empty() && !c.borrow().sub_busy) {
+            let q = SUBQ.with(|q| q.borrow().clone()).unwrap_or_default();
+            cast_send(cast::Cmd::Subsearch { title: q.title, season: q.season, episode: q.episode });
+        }
+        cast_online(ui);
+        return;
+    }
     let cfg = config::Config::load();
     let Some(mut q) = SUBQ.with(|q| q.borrow().clone()) else {
         ui.set_sub_status("Online subtitles are for movies and episodes.".into());
@@ -606,11 +639,20 @@ fn sub_lang_toggle(ui: &AppWindow, i: usize) {
     c.save();
     mpv_set("slang", &slang);
     refresh_langs(ui);
+    if ui.get_screen() == "cast" {
+        cast_send(cast::Cmd::Sublangs { langs: c.sub_langs.clone() });
+        return;
+    }
     sub_search(ui, true);
 }
 
 fn sub_pick(ui: &AppWindow, i: usize) {
     let Some(n) = SUB_VIEW.with(|v| v.borrow().get(i).copied()) else { return };
+    if ui.get_screen() == "cast" {
+        // the TV downloads it; its state brings the result back
+        cast_send(cast::Cmd::Subpick { index: n });
+        return;
+    }
     let Some(r) = ONLINE.with(|o| o.borrow().as_ref().and_then(|l| l.get(n).cloned())) else { return };
     let Some(q) = SUBQ.with(|q| q.borrow().clone()) else { return };
     let key = config::Config::load().opensubtitles_key;
@@ -1089,10 +1131,29 @@ fn play(ui: &AppWindow, item: &Item, title: &str, sub: &str) {
         }
     }
     let resume = if NO_RESUME.with(|n| n.replace(false)) { None } else { LIB.with(|l| l.borrow().resume_position(&entry.kind, &entry.id, &entry.series_id)) };
+    let (clean, year) = subs::clean_title(if item.kind == Kind::Episode { title } else { &item.name });
+    let q = subs::Query {
+        title: clean,
+        year: year.or_else(|| item.year.parse().ok()),
+        tmdb: (!item.tmdb.is_empty()).then(|| item.tmdb.clone()),
+        season: item.season,
+        episode: item.episode,
+        langs: config::Config::load().sub_langs,
+    };
+    SUBQ.with(|x| *x.borrow_mut() = (item.kind != Kind::Live).then_some(q.clone()));
+    ONLINE.with(|o| o.borrow_mut().take());
+    ui.set_sub_status("".into());
+    ui.set_sub_title("".into());
+    ui.set_sub_results(ModelRc::default());
+    ui.set_sub_providers(ModelRc::default());
     if CAST.with(|c| c.borrow().is_some()) {
         // casting: the TV plays it, the phone becomes the remote
         CUR_ITEM.with(|c| *c.borrow_mut() = Some(item.clone()));
         cast_send(cast::Cmd::Play { url, title: title.to_string(), sub: sub.to_string(), start: resume.unwrap_or(0.0), live: item.kind == Kind::Live, id: entry.id.clone() });
+        if item.kind != Kind::Live {
+            cast_send(cast::Cmd::Subquery { title: q.title.clone(), year: q.year.unwrap_or(0), tmdb: q.tmdb.clone().unwrap_or_default(), season: q.season, episode: q.episode });
+        }
+        CAST_STATE.with(|c| *c.borrow_mut() = cast::TvState::default());
         CAST_ENTRY.with(|c| *c.borrow_mut() = Some(entry));
         ui.set_c_title(title.into());
         ui.set_c_sub(sub.into());
@@ -1121,21 +1182,6 @@ fn play(ui: &AppWindow, item: &Item, title: &str, sub: &str) {
     });
     mpv_cmd(&["loadfile", &url]);
     mpv_cmd(&["set", "pause", "no"]);
-    let (clean, year) = subs::clean_title(if item.kind == Kind::Episode { title } else { &item.name });
-    let q = subs::Query {
-        title: clean,
-        year: year.or_else(|| item.year.parse().ok()),
-        tmdb: (!item.tmdb.is_empty()).then(|| item.tmdb.clone()),
-        season: item.season,
-        episode: item.episode,
-        langs: config::Config::load().sub_langs,
-    };
-    SUBQ.with(|x| *x.borrow_mut() = (item.kind != Kind::Live).then_some(q));
-    ONLINE.with(|o| o.borrow_mut().take());
-    ui.set_sub_status("".into());
-    ui.set_sub_title("".into());
-    ui.set_sub_results(ModelRc::default());
-    ui.set_sub_providers(ModelRc::default());
     apply_style();
     PLAYER_BACK.with(|b| *b.borrow_mut() = ui.get_screen().to_string());
     ui.set_playing(title.into());
@@ -1150,6 +1196,7 @@ fn play(ui: &AppWindow, item: &Item, title: &str, sub: &str) {
     ui.set_p_buffering(true);
     ui.set_screen("player".into());
     keep_awake(cfg.keep_awake);
+    fullscreen(true);
     ui.set_p_has_next(false);
     if item.kind != Kind::Episode {
         CUR_EP.with(|c| c.set(None));
@@ -1208,16 +1255,27 @@ fn keep_awake(on: bool) {
     // callbacks (froze play()), and from another thread it deadlocked with the back button / focus change.
     // ANativeActivity_setWindowFlags only posts a message to the UI thread. NativeActivity keeps its
     // native handle (a struct that starts with the ANativeActivity) in the long field mNativeHandle.
+    const KEEP_SCREEN_ON: u32 = 0x80;
+    let (add, remove) = if on { (KEEP_SCREEN_ON, 0) } else { (0, KEEP_SCREEN_ON) };
+    window_flags(add, remove);
+}
+
+/// Watching: hide the status bar (clock, Wi-Fi, battery) — WindowManager.LayoutParams.FLAG_FULLSCREEN.
+fn fullscreen(on: bool) {
+    const FULLSCREEN: u32 = 0x400;
+    let (add, remove) = if on { (FULLSCREEN, 0) } else { (0, FULLSCREEN) };
+    window_flags(add, remove);
+}
+
+fn window_flags(add: u32, remove: u32) {
     extern "C" {
         fn ANativeActivity_setWindowFlags(activity: *mut std::ffi::c_void, add: u32, remove: u32);
     }
-    const KEEP_SCREEN_ON: u32 = 0x80;
     let handle = with_activity(|env, act| env.get_field(act, "mNativeHandle", "J")?.j()).unwrap_or(0);
     if handle != 0 {
-        let (add, remove) = if on { (KEEP_SCREEN_ON, 0) } else { (0, KEEP_SCREEN_ON) };
         unsafe { ANativeActivity_setWindowFlags(handle as *mut std::ffi::c_void, add, remove) };
     } else {
-        log("keep_awake: no native activity handle");
+        log("window flags: no native activity handle");
     }
 }
 
@@ -1746,6 +1804,10 @@ fn run() -> Result<(), slint::PlatformError> {
     ui.on_pick_sub(move |i| {
         let ui = w.unwrap();
         if let Some(id) = SUB_IDS.with(|x| x.borrow().get(i.max(0) as usize).copied()) {
+            if ui.get_screen() == "cast" {
+                cast_send(cast::Cmd::Subs { index: id.unwrap_or(-1) });
+                return;
+            }
             mpv_set("sid", &id.map(|n| n.to_string()).unwrap_or_else(|| "no".into()));
             refresh_tracks(&ui);
         }
@@ -1754,12 +1816,20 @@ fn run() -> Result<(), slint::PlatformError> {
     ui.on_pick_audio(move |i| {
         let ui = w.unwrap();
         if let Some(id) = AUD_IDS.with(|x| x.borrow().get(i.max(0) as usize).copied()) {
+            if ui.get_screen() == "cast" {
+                cast_send(cast::Cmd::Audio { index: id });
+                return;
+            }
             mpv_set("aid", &id.to_string());
             refresh_tracks(&ui);
         }
     });
     let w = ui.as_weak();
     ui.on_sub_delay(move |d| {
+        if w.unwrap().get_screen() == "cast" {
+            cast_send(cast::Cmd::Subdelay { d: d as f64 });
+            return;
+        }
         mpv_cmd(&["add", "sub-delay", &format!("{d}")]);
         refresh_tracks(&w.unwrap());
     });
@@ -1858,6 +1928,7 @@ fn run() -> Result<(), slint::PlatformError> {
         PLAYING.with(|p| p.borrow_mut().take());
         mpv_cmd(&["stop"]);
         keep_awake(false);
+        fullscreen(false);
         let back = PLAYER_BACK.with(|b| b.borrow().clone());
         ui.set_screen(back.into());
         if ui.get_tab() == "home" {
@@ -2500,6 +2571,28 @@ fn cast_save(to_disk: bool) {
     });
 }
 
+/// The TV's online results and status in the subtitle sheet (filters and sort stay on the phone).
+fn cast_online(ui: &AppWindow) {
+    let s = CAST_STATE.with(|c| c.borrow().clone());
+    let results: Vec<subs::SubResult> = s
+        .online
+        .iter()
+        .enumerate()
+        .map(|(i, o)| subs::SubResult {
+            provider: if o.provider == "SubDL" { "SubDL" } else { "OpenSubtitles" },
+            lang: o.lang.clone(),
+            release: o.release.clone(),
+            downloads: o.downloads,
+            hearing_impaired: o.hi,
+            handle: i.to_string(),
+        })
+        .collect();
+    ONLINE.with(|o| *o.borrow_mut() = Some(results));
+    ui.set_sub_busy(s.sub_busy);
+    ui.set_sub_status(s.sub_status.into());
+    render_results(ui);
+}
+
 fn cast_poll(ui: &AppWindow) {
     let evs: Vec<cast::Event> = CAST.with(|c| c.borrow().as_ref().map(|l| l.events.try_iter().collect()).unwrap_or_default());
     for ev in evs {
@@ -2511,8 +2604,9 @@ fn cast_poll(ui: &AppWindow) {
                 ui.set_cast_busy("".into());
                 ui.set_cast_sheet(false);
                 // the TV signs in with this phone's account (first start, or a different account)
-                if let Some(a) = config::Config::load().account {
-                    cast_send(cast::Cmd::Login { server: a.server, username: a.username, password: a.password });
+                let cfg = config::Config::load();
+                if let Some(a) = cfg.account.clone() {
+                    cast_send(cast::Cmd::login(&cfg, a));
                 }
                 if CAST_PENDING.with(|p| p.replace(false)) && ui.get_screen() == "details" {
                     cast_play_details(ui);
@@ -2537,6 +2631,22 @@ fn cast_poll(ui: &AppWindow) {
                 }
             }
             cast::Event::State(s) => {
+                let (tracks_changed, online_changed) = CAST_STATE.with(|c| {
+                    let c = c.borrow();
+                    (
+                        c.sub_sel != s.sub_sel || c.delay != s.delay || c.subs.len() != s.subs.len() || c.audio.len() != s.audio.len(),
+                        c.online != s.online || c.sub_status != s.sub_status || c.sub_busy != s.sub_busy,
+                    )
+                });
+                CAST_STATE.with(|c| *c.borrow_mut() = s.clone());
+                if ui.get_tracks_open() && ui.get_screen() == "cast" {
+                    if tracks_changed {
+                        refresh_tracks(ui);
+                    }
+                    if online_changed {
+                        cast_online(ui);
+                    }
+                }
                 ui.set_c_state(s.state.clone().into());
                 if !s.title.is_empty() {
                     ui.set_c_title(s.title.clone().into());

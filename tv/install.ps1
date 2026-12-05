@@ -1,11 +1,11 @@
 # Package Lumen for Samsung TV and install it on the TV over Wi-Fi.
-#   .\tv\install.ps1 -Tv 192.168.1.40 [-Profile lumen]
+#   .\tv\install.ps1 -Tv 192.168.1.40 [-Profile teste]
 # Needs Tizen Studio (with the "TV Extensions" and "Samsung Certificate Extension" packages) and a
 # Samsung certificate profile made in its Certificate Manager for this TV; the TV in Developer Mode
 # (Apps, type 12345 on the remote, turn Developer mode on, enter this PC's IP, restart the TV).
 param(
     [Parameter(Mandatory = $true)][string]$Tv,
-    [string]$Profile = "lumen",
+    [string]$Profile = "teste",
     [string]$Tizen = "C:\tizen-studio",
     [string]$DevLog = ""   # e.g. http://192.168.1.64:8099/log : the TV app posts its log there
 )

@@ -33,6 +33,12 @@ pub struct TvState {
     pub live: bool,
     pub audio: Vec<Track>,
     pub subs: Vec<Track>,
+    pub sub_sel: i64,
+    pub delay: f64,
+    pub sub_status: String,
+    pub sub_busy: bool,
+    /// the TV's online search results, best first
+    pub online: Vec<OnlineSub>,
     pub error: String,
 }
 
@@ -43,13 +49,43 @@ pub struct Track {
     pub label: String,
 }
 
+#[derive(Deserialize, Default, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct OnlineSub {
+    pub provider: String,
+    pub lang: String,
+    pub release: String,
+    pub downloads: i64,
+    pub hi: bool,
+}
+
+/// config.rs LANGUAGES, for the TV
+#[derive(Serialize, Clone, Debug)]
+pub struct LangRow {
+    pub code: String,
+    pub name: String,
+    pub os: String,
+    pub subdl: String,
+}
+
 /// A command for the TV.
 #[derive(Serialize, Clone, Debug)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
 pub enum Cmd {
     Hello { name: String },
     /// the account the TV app signs in with (it keeps it, so it also works on its own)
-    Login { server: String, username: String, password: String },
+    /// plus the subtitle settings, so the TV can pick and search subtitles on its own
+    Login {
+        server: String,
+        username: String,
+        password: String,
+        os_key: String,
+        subdl_key: String,
+        /// our language codes, in the user's order
+        langs: Vec<String>,
+        lang_table: Vec<LangRow>,
+        auto_subs: bool,
+    },
     Play { url: String, title: String, sub: String, start: f64, live: bool, id: String },
     Pause,
     Resume,
@@ -58,7 +94,17 @@ pub enum Cmd {
     Seekby { d: f64 },
     Stop,
     Audio { index: i64 },
+    /// built-in track index, 1000+ for downloaded ones, -1 = off
     Subs { index: i64 },
+    Subdelay { d: f64 },
+    /// what the TV should search online for what was just cast
+    Subquery { title: String, year: i32, tmdb: String, season: i32, episode: i32 },
+    /// the TV searches online itself (the phone is only the remote); 0/0 = not an episode
+    Subsearch { title: String, season: i32, episode: i32 },
+    /// download and show the TV's online result at this index
+    Subpick { index: usize },
+    /// the user's subtitle languages changed (the TV searches again)
+    Sublangs { langs: Vec<String> },
     State,
 }
 
@@ -242,6 +288,26 @@ fn run(ip: &str, name: &str, rx: Receiver<Cmd>, ev: Sender<Event>) {
                 return;
             }
             _ => {}
+        }
+    }
+}
+
+impl Cmd {
+    /// Login with this machine's account and subtitle settings (keys, languages), so the TV
+    /// picks, searches and downloads subtitles the same way the PC and phone do.
+    pub fn login(cfg: &crate::config::Config, a: crate::config::Account) -> Cmd {
+        Cmd::Login {
+            server: a.server,
+            username: a.username,
+            password: a.password,
+            os_key: cfg.opensubtitles_key.trim().to_string(),
+            subdl_key: cfg.subdl_key.trim().to_string(),
+            langs: cfg.sub_langs.clone(),
+            lang_table: crate::config::LANGUAGES
+                .iter()
+                .map(|l| LangRow { code: l.code.into(), name: l.name.into(), os: l.opensubtitles.into(), subdl: l.subdl.into() })
+                .collect(),
+            auto_subs: cfg.subs_default && cfg.auto_sub_search,
         }
     }
 }
